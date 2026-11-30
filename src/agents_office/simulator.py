@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import random
+from datetime import datetime
 from itertools import count
 
-from agents_office.models import Agent, Status, Ticket
+from agents_office.models import Agent, Question, Status, Ticket
+from agents_office.questions import QUESTION_BANK
 from agents_office.roster import SAMPLE_TICKETS, STAGES, TASKS, build_roster
 
 MAX_QC_FAILS = 2  # theo AGENTS.md: vẫn FAIL sau hai vòng sửa → dừng trước release
+ASK_CHANCE = 0.12  # xác suất mỗi tick một agent gặp điểm nhập nhằng
+MAX_ASKS_PER_STAGE = 2
+BLOCKING_CHANCE = 0.35  # xác suất câu hỏi chặn toàn bộ phần việc còn lại
+REMIND_EVERY = 12  # tick
+
+
+def _now() -> str:
+    return datetime.now().strftime("%H:%M")
 
 
 class Office:
@@ -16,7 +26,9 @@ class Office:
         self.rng = random.Random(seed)
         self.agents: list[Agent] = build_roster()
         self.tickets: list[Ticket] = []
+        self.new_questions: list[Question] = []  # app lấy ra để báo giám đốc
         self._ids = count(1201)
+        self._qids = count(1)
         self._samples = list(SAMPLE_TICKETS)
         self.rng.shuffle(self._samples)
         for _ in range(3):
@@ -25,6 +37,15 @@ class Office:
     # ------------------------------------------------------------------ API
     def agent(self, agent_id: str) -> Agent:
         return next(a for a in self.agents if a.id == agent_id)
+
+    def ticket(self, key: str) -> Ticket:
+        return next(t for t in self.tickets if t.key == key)
+
+    def question(self, qid: str) -> Question:
+        return next(q for t in self.tickets for q in t.questions if q.id == qid)
+
+    def open_questions(self) -> list[Question]:
+        return [q for t in self.tickets for q in t.open_questions()]
 
     def new_ticket(self, title: str | None = None) -> Ticket:
         if title is None:
@@ -35,6 +56,18 @@ class Office:
                    need=self.rng.randint(2, 4), state="waiting")
         self.tickets.append(t)
         return t
+
+    def answer(self, qid: str, text: str) -> str:
+        """Giám đốc trả lời một câu hỏi. Trả về dòng log."""
+        q = self.question(qid)
+        q.answer, q.answered_at = text, _now()
+        a = self.agent(q.agent_id)
+        if a.question == q.id:
+            a.question = None
+            if a.status is Status.ASKING:
+                a.status, a.task = Status.WORKING, q.task_before
+        return (f"[#ff5fd7]✔ Giám đốc[/] trả lời {q.id} ({q.ticket}): "
+                f"[i]{text}[/] → {a.name} làm tiếp")
 
     def tick(self) -> list[str]:
         """Chạy 1 bước; trả về các dòng log."""
@@ -51,6 +84,17 @@ class Office:
             if t.state == "waiting":
                 self._try_staff(t, log)
                 continue
+            self._maybe_ask(t, log)
+            pending = t.open_questions()
+            for q in pending:
+                q.age += 1
+                if q.age % REMIND_EVERY == 0:
+                    log.append(f"[#ff5fd7]⏰ {self.agent(q.agent_id).name}[/] nhắc lại "
+                               f"{q.id} ({t.key}), đã chờ {q.age} nhịp")
+            if any(q.blocking for q in pending):
+                continue  # mọi việc còn lại phụ thuộc câu trả lời
+            if pending and t.progress >= t.need - 1:
+                continue  # phần độc lập đã xong, chỉ còn phần chờ trả lời
             t.progress += 1
             if t.progress >= t.need:
                 self._finish_stage(t, log)
@@ -77,9 +121,48 @@ class Office:
             a.status, a.ticket = Status.WORKING, t.key
             a.task = TASKS.get((stage.key, a.role.key), stage.label)
         t.assignees = [a.id for a in picked]
-        t.state, t.progress, t.need = "active", 0, self.rng.randint(2, 5)
+        t.state, t.progress, t.need = "active", 0, self.rng.randint(3, 6)
+        t.stage_asks = 0
         names = ", ".join(f"{a.name}({a.role.label})" for a in picked)
         log.append(f"[b]{t.key}[/] → [i]{stage.label}[/]: giao cho {names}")
+
+    def _maybe_ask(self, t: Ticket, log: list[str]) -> None:
+        if t.stage_asks >= MAX_ASKS_PER_STAGE:
+            return
+        for aid in t.assignees:
+            a = self.agent(aid)
+            bank = QUESTION_BANK.get(a.role.key)
+            if a.status is not Status.WORKING or not bank or self.rng.random() > ASK_CHANCE:
+                continue
+            open_topics = {q.tpl.topic for q in t.open_questions()}
+            cands = [tpl for tpl in bank
+                     if (a.role.key, tpl.topic) not in t.handled_topics
+                     and tpl.topic not in open_topics]
+            if not cands:
+                continue
+            tpl = self.rng.choice(cands)
+            t.handled_topics.add((a.role.key, tpl.topic))
+
+            decided = next((q for q in t.decisions() if q.tpl.topic == tpl.topic), None)
+            if decided:
+                log.append(f"[#00d7d7]📖 {a.name}({a.role.label})[/] dùng lại quyết định "
+                           f"{decided.id}: [i]{decided.answer}[/], không hỏi lại")
+                return
+
+            q = Question(id=f"Q-{next(self._qids)}", ticket=t.key, agent_id=a.id,
+                         stage=STAGES[t.stage].key, tpl=tpl,
+                         blocking=self.rng.random() < BLOCKING_CHANCE,
+                         asked_at=_now(), task_before=a.task)
+            t.questions.append(q)
+            t.stage_asks += 1
+            a.status, a.question = Status.ASKING, q.id
+            a.task = ("Dừng: chờ trả lời" if q.blocking
+                      else "Làm phần độc lập, chờ trả lời")
+            self.new_questions.append(q)
+            mode = "dừng hẳn" if q.blocking else "làm phần độc lập"
+            log.append(f"[#ff5fd7]❓ {a.name}({a.role.label})[/] hỏi {q.id} ({t.key}) "
+                       f"tại {tpl.location}, {mode}")
+            return
 
     def _release(self, t: Ticket, status: Status = Status.DONE) -> None:
         for aid in t.assignees:

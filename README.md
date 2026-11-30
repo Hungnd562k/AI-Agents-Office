@@ -13,6 +13,9 @@ uv run agents-office        # hoặc: uv run python -m agents_office
 | Phím | Tác dụng |
 | --- | --- |
 | Tab / Shift+Tab / click | Chọn nhân viên, xem chi tiết |
+| ? | Trả lời câu hỏi đang chờ (của nhân viên đang chọn, hoặc câu cũ nhất) |
+| Enter / click bàn đang giơ tay | Mở câu hỏi của nhân viên đó |
+| Chọn dòng trong bảng Ticket | Xem chi tiết ticket, câu hỏi đang chờ và quyết định đã chốt |
 | Space | Tạm dừng / chạy giả lập |
 | n | Tạo ticket mới (nhập tiêu đề) |
 | + / - | Tăng / giảm tốc độ |
@@ -32,14 +35,30 @@ uv run agents-office        # hoặc: uv run python -m agents_office
 | JIRA | Comment + evidence | Jira |
 | CLEAN | Dọn worktree/branch | Dọn dẹp |
 
+## Hỏi giám đốc khi logic code nhập nhằng
+
+Khi ANALYST, BE, FE hoặc QC gặp đoạn code không rõ chủ ý người viết, nhân viên sẽ:
+
+1. Chuyển trạng thái **Cần hỏi**: giơ tay `( o_o)/?`, viền bàn nhấp nháy, header hiện `❓ N câu hỏi`, có popup và tiếng bíp.
+2. **Tiếp tục phần độc lập** trong lúc chờ. Nếu câu hỏi chặn mọi việc còn lại, nhân viên dừng hẳn.
+   Stage không được đóng khi còn câu hỏi chưa trả lời, và nhân viên không tự đoán để chạy tiếp.
+3. Câu hỏi gồm vị trí `file:line`, đoạn code, chỗ nhập nhằng, các phương án kèm đề xuất của nhân viên,
+   và lựa chọn "Trả lời khác…" để giám đốc gõ tự do. Esc để trả lời sau.
+4. Câu trả lời được lưu thành **quyết định** của ticket. Nhân viên khác gặp cùng điểm nhập nhằng
+   (cùng `topic`, ví dụ QC viết test biên) sẽ dùng lại quyết định đó thay vì hỏi lại.
+5. Câu hỏi chờ lâu thì nhân viên nhắc lại trong log.
+
+Các mẫu câu hỏi giả lập nằm trong `questions.py`.
+
 ## Cấu trúc
 
 ```
 src/agents_office/
-  models.py     # Role, Agent, Ticket, Status, Stage
+  models.py     # Role, Agent, Ticket, Status, Stage, Question
+  questions.py  # mẫu điểm nhập nhằng theo role (giả lập)
   roster.py     # danh sách role, nhân sự, phòng, pipeline — sửa ở đây để đổi đội hình
   simulator.py  # Office.tick(): giả lập giao việc/chuyển stage (thay bằng backend thật sau)
-  widgets.py    # Desk (sprite ASCII), Room, PipelineBar, AgentDetail
+  widgets.py    # Desk (sprite ASCII), Room, PipelineBar, hộp câu hỏi, chi tiết agent/ticket
   app.py        # Textual App, layout, phím tắt
   office.tcss   # style
 ```

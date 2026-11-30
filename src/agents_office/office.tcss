@@ -41,13 +41,12 @@ Screen {
 }
 
 #side {
-    width: 52;
+    width: 58;
     border-left: vkey $panel-lighten-2;
 }
 
 #detail {
-    height: auto;
-    min-height: 13;
+    height: 2fr;
     border: round $accent;
     border-title-color: $accent;
     padding: 0 1;
@@ -70,4 +69,51 @@ Screen {
 
 #cmd.visible {
     display: block;
+}
+
+/* ---------------------------------------------------------- hộp câu hỏi */
+QuestionScreen {
+    align: center middle;
+    background: $background 60%;
+}
+
+#qbox {
+    width: 84;
+    height: auto;
+    max-height: 90%;
+    border: heavy #ff5fd7;
+    border-title-color: #ff5fd7;
+    border-title-style: bold;
+    border-subtitle-color: $text-muted;
+    background: $surface;
+    padding: 1 2;
+}
+
+#qcode {
+    margin: 1 0;
+    background: #272822;
+    padding: 0 1;
+}
+
+#qissue {
+    margin-bottom: 1;
+}
+
+#qopts {
+    height: auto;
+    max-height: 8;
+}
+
+#qfree {
+    display: none;
+    margin-top: 1;
+}
+
+#qfree.visible {
+    display: block;
+}
+
+#qhint {
+    color: $text-muted;
+    margin-top: 1;
 }

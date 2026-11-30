@@ -1,14 +1,22 @@
-"""Các widget: bàn làm việc, phòng, thanh pipeline, panel chi tiết."""
+"""Các widget: bàn làm việc, phòng, thanh pipeline, panel chi tiết, hộp câu hỏi."""
 
 from __future__ import annotations
 
+from rich.console import Group
+from rich.syntax import Syntax
 from rich.text import Text
-from textual.containers import Container
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, Vertical
 from textual.message import Message
-from textual.widgets import Static
+from textual.screen import ModalScreen
+from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option
 
-from agents_office.models import Agent, Status, Ticket
+from agents_office.models import Agent, Question, Status, Ticket
 from agents_office.roster import STAGES
+
+ASK_COLOR = Status.ASKING.color
 
 # Sprite ASCII: (đầu, thân) theo trạng thái, 2 frame cho animation
 SPRITES: dict[Status, list[tuple[str, str]]] = {
@@ -17,6 +25,7 @@ SPRITES: dict[Status, list[tuple[str, str]]] = {
     Status.WAITING: [(" ( ._.)  ", "  [__]… "), (" ( ._.)  ", "  [__] …")],
     Status.BLOCKED: [(" ( >_<) !", "  [!!]  "), (" ( >_<)  ", "  [!!]  ")],
     Status.DONE: [(" ( ^_^) b", "  [OK]  "), (" ( ^o^) b", "  [OK]  ")],
+    Status.ASKING: [(" ( o_o)/?", "  [▤▤]  "), (" ( o_o)/ ", "  [▤▤]  ")],
 }
 
 
@@ -27,7 +36,14 @@ def badge(label: str, color: str) -> Text:
 class Desk(Static, can_focus=True):
     """Một bàn làm việc của agent."""
 
+    BINDINGS = [Binding("enter", "open_question", "Mở câu hỏi", show=False)]
+
     class Selected(Message):
+        def __init__(self, agent: Agent) -> None:
+            self.agent = agent
+            super().__init__()
+
+    class OpenQuestion(Message):
         def __init__(self, agent: Agent) -> None:
             self.agent = agent
             super().__init__()
@@ -38,7 +54,6 @@ class Desk(Static, can_focus=True):
         self.frame = 0
 
     def on_mount(self) -> None:
-        self.styles.border = ("round", self.agent.role.color)
         self.border_title = self.agent.name
         self.redraw()
 
@@ -52,8 +67,13 @@ class Desk(Static, can_focus=True):
         sprite_style = a.status.color
         if a.status is Status.BLOCKED and self.frame:
             sprite_style = "bold red"
+        asking = a.status is Status.ASKING
+        border = ASK_COLOR if asking and self.frame else a.role.color
+        self.styles.border = ("heavy" if asking else "round", border)
         t = Text()
-        t.append(head, style=sprite_style)
+        t.append(head, style=f"bold {sprite_style}" if asking else sprite_style)
+        if asking:
+            t.append(f" {a.question}", style=f"bold {ASK_COLOR}")
         t.append("\n")
         t.append(body, style="grey70")
         t.append("\n")
@@ -70,6 +90,11 @@ class Desk(Static, can_focus=True):
 
     def on_click(self) -> None:
         self.focus()
+        self.action_open_question()
+
+    def action_open_question(self) -> None:
+        if self.agent.status is Status.ASKING:
+            self.post_message(self.OpenQuestion(self.agent))
 
 
 class Room(Container):
@@ -78,46 +103,158 @@ class Room(Container):
         self.border_title = f"▣ {name}"
         self._agents = agents
 
-    def compose(self):
+    def compose(self) -> ComposeResult:
         for a in self._agents:
             yield Desk(a)
 
 
 class PipelineBar(Static):
-    """Thanh workflow: số ticket ở mỗi stage."""
+    """Thanh workflow: số ticket ở mỗi stage, kèm số câu hỏi đang chờ."""
 
     def show(self, tickets: list[Ticket]) -> None:
         t = Text()
         for i, s in enumerate(STAGES):
-            n = sum(1 for k in tickets if k.stage == i and k.state in ("active", "waiting"))
-            style = "bold black on green3" if n else "grey62 on grey23"
-            t.append(f" {s.label} {n} ", style=style)
+            here = [k for k in tickets if k.stage == i and k.state in ("active", "waiting")]
+            asking = any(k.open_questions() for k in here)
+            if asking:
+                style = f"bold black on {ASK_COLOR}"
+            elif here:
+                style = "bold black on #3fbf3f"
+            else:
+                style = "#9e9e9e on #3a3a3a"
+            t.append(f" {s.label} {len(here)} ", style=style)
             if i < len(STAGES) - 1:
                 t.append(" ▶ ", style="grey50")
         done = sum(1 for k in tickets if k.state == "done")
         blocked = sum(1 for k in tickets if k.state == "blocked")
-        t.append(f"   ✓ {done}", style="bold deep_sky_blue1")
-        t.append(f"   ✗ {blocked}", style="bold red3")
+        questions = sum(len(k.open_questions()) for k in tickets)
+        t.append(f"   ✓ {done}", style="bold #00afff")
+        t.append(f"   ✗ {blocked}", style="bold #e04848")
+        q_style = f"bold black on {ASK_COLOR}" if questions else "grey50"
+        t.append("   ")
+        t.append(f" ❓ {questions} câu hỏi ", style=q_style)
         self.update(t)
 
 
-class AgentDetail(Static):
-    def show(self, agent: Agent | None) -> None:
-        if agent is None:
-            self.update(Text("Chọn một nhân viên (Tab / click)", style="grey50"))
+# --------------------------------------------------------------- detail panel
+def render_agent(agent: Agent, question: Question | None) -> Text:
+    r = agent.role
+    t = Text()
+    t.append(f"{agent.name}  ", style="bold")
+    t.append_text(badge(r.label, r.color))
+    t.append(f"\n{r.title}", style=r.color)
+    t.append(f"\n{agent.room}", style="grey62")
+    t.append("\n\nTrạng thái: ")
+    t.append(agent.status.label, style=f"bold {agent.status.color}")
+    t.append(f"\nTicket:     {agent.ticket or '—'}")
+    t.append(f"\nViệc:       {agent.task or '—'}")
+    t.append(f"\nĐã xong:    {agent.done_count} việc")
+    if question:
+        t.append(f"\n\n❓ Đang hỏi {question.id}", style=f"bold {ASK_COLOR}")
+        t.append(f" · {question.tpl.location}", style="grey62")
+        t.append(f"\n{question.tpl.issue}", style="grey85")
+        t.append("\nEnter / click vào bàn để trả lời", style="italic grey50")
+    t.append("\n\nNhiệm vụ:", style="bold")
+    for d in r.duties:
+        t.append(f"\n • {d}", style="grey70")
+    return t
+
+
+def render_ticket(ticket: Ticket, name_of) -> Text:
+    t = Text()
+    t.append(f"{ticket.key}  ", style="bold")
+    t.append_text(badge("+".join(s.upper() for s in ticket.scope), "#a8a8a8"))
+    t.append(f"\n{ticket.title}", style="grey85")
+    stage = "—" if ticket.state == "done" else STAGES[ticket.stage].label
+    t.append(f"\n\nStage:     {stage} · {ticket.state}")
+    t.append(f"\nQC fail:   {ticket.qc_fails}")
+    who = ", ".join(name_of(a) for a in ticket.assignees) or "—"
+    t.append(f"\nNgười làm: {who}")
+
+    pending = ticket.open_questions()
+    t.append(f"\n\n❓ Đang chờ trả lời ({len(pending)})", style=f"bold {ASK_COLOR}")
+    if not pending:
+        t.append("\n  —", style="grey50")
+    for q in pending:
+        mode = "dừng hẳn" if q.blocking else "song song"
+        t.append(f"\n {q.id} ", style="bold")
+        t.append(f"{name_of(q.agent_id)} · {q.tpl.location} · {mode}", style="grey62")
+        t.append(f"\n   {q.tpl.issue}", style="grey85")
+
+    done = ticket.decisions()
+    t.append(f"\n\n✔ Quyết định đã chốt ({len(done)})", style="bold #3fbf3f")
+    if not done:
+        t.append("\n  —", style="grey50")
+    for q in done:
+        t.append(f"\n {q.id} ", style="bold")
+        t.append(f"{name_of(q.agent_id)} · {q.tpl.location} · {q.answered_at}", style="grey62")
+        t.append(f"\n   {q.tpl.issue}", style="grey70")
+        t.append(f"\n   → {q.answer}", style="bold #3fbf3f")
+    return t
+
+
+# -------------------------------------------------------------- question box
+class QuestionScreen(ModalScreen[str | None]):
+    """Hộp câu hỏi giám đốc trả lời."""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Để sau")]
+
+    def __init__(self, q: Question, agent: Agent) -> None:
+        super().__init__()
+        self.q = q
+        self.agent = agent
+
+    def compose(self) -> ComposeResult:
+        q, a = self.q, self.agent
+        line = q.tpl.location.rsplit(":", 1)[-1]
+        start = int(line) if line.isdigit() else 1
+        code = Syntax(q.tpl.snippet, "csharp", theme="monokai",
+                      line_numbers=True, start_line=start, word_wrap=True)
+        mode = ("Mọi việc còn lại đều phụ thuộc câu này, đang dừng hẳn." if q.blocking
+                else "Vẫn đang làm phần độc lập trong lúc chờ.")
+        with Vertical(id="qbox"):
+            yield Static(Text(q.tpl.location, style="bold #00d7d7"), id="qloc")
+            yield Static(code, id="qcode")
+            yield Static(Group(Text(q.tpl.issue, style="bold"),
+                               Text(mode, style="italic grey62")), id="qissue")
+            opts = [Option(f"[{i + 1}] {o}" + ("   ← đề xuất" if i == q.tpl.suggested else ""))
+                    for i, o in enumerate(q.tpl.options)]
+            opts.append(Option(f"[{len(opts) + 1}] Trả lời khác…"))
+            yield OptionList(*opts, id="qopts")
+            yield Input(placeholder="Câu trả lời của bạn… (Enter gửi)", id="qfree")
+            yield Static("Phím số để chọn · Enter xác nhận · Esc để sau", id="qhint")
+
+    def on_mount(self) -> None:
+        box = self.query_one("#qbox")
+        box.border_title = (f"❓ {self.q.id} · {self.agent.name} ({self.agent.role.label}) "
+                            f"hỏi · {self.q.ticket}")
+        box.border_subtitle = f"hỏi lúc {self.q.asked_at}"
+        opts = self.query_one(OptionList)
+        opts.highlighted = self.q.tpl.suggested
+        opts.focus()
+
+    def _choose(self, idx: int) -> None:
+        options = self.q.tpl.options
+        if idx < len(options):
+            self.dismiss(options[idx])
+        elif idx == len(options):
+            free = self.query_one("#qfree", Input)
+            free.add_class("visible")
+            free.focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self._choose(event.option_index)
+
+    def on_key(self, event) -> None:
+        if self.query_one("#qfree", Input).has_focus:
             return
-        r = agent.role
-        t = Text()
-        t.append(f"{agent.name}  ", style="bold")
-        t.append_text(badge(r.label, r.color))
-        t.append(f"\n{r.title}", style=r.color)
-        t.append(f"\n{agent.room}", style="grey62")
-        t.append("\n\nTrạng thái: ")
-        t.append(agent.status.label, style=f"bold {agent.status.color}")
-        t.append(f"\nTicket:     {agent.ticket or '—'}")
-        t.append(f"\nViệc:       {agent.task or '—'}")
-        t.append(f"\nĐã xong:    {agent.done_count} việc")
-        t.append("\n\nNhiệm vụ:", style="bold")
-        for d in r.duties:
-            t.append(f"\n • {d}", style="grey70")
-        self.update(t)
+        if event.character and event.character.isdigit():
+            idx = int(event.character) - 1
+            if 0 <= idx <= len(self.q.tpl.options):
+                event.stop()
+                self._choose(idx)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        if event.value.strip():
+            self.dismiss(event.value.strip())

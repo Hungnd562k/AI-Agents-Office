@@ -12,6 +12,7 @@ class Status(Enum):
     WAITING = ("Chờ", "#d7d700")
     BLOCKED = ("Bị chặn", "#e04848")
     DONE = ("Xong", "#00afff")
+    ASKING = ("Cần hỏi", "#ff5fd7")
 
     def __init__(self, label: str, color: str) -> None:
         self.label = label
@@ -38,6 +39,7 @@ class Agent:
     ticket: str | None = None
     cooldown: int = 0  # số tick giữ trạng thái DONE trước khi về IDLE
     done_count: int = 0
+    question: str | None = None  # id câu hỏi đang chờ giám đốc trả lời
 
 
 @dataclass(frozen=True)
@@ -58,3 +60,39 @@ class Ticket:
     qc_fails: int = 0
     state: str = "active"  # active | waiting | blocked | done
     assignees: list[str] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)
+    handled_topics: set[tuple[str, str]] = field(default_factory=set)  # (role, topic)
+    stage_asks: int = 0  # số câu đã hỏi trong stage hiện tại
+
+    def open_questions(self) -> list[Question]:
+        return [q for q in self.questions if q.answer is None]
+
+    def decisions(self) -> list[Question]:
+        return [q for q in self.questions if q.answer is not None]
+
+
+@dataclass(frozen=True)
+class QuestionTemplate:
+    """Mẫu điểm nhập nhằng trong code (dữ liệu giả lập)."""
+
+    topic: str  # cùng topic = cùng điểm nhập nhằng; quyết định được dùng lại
+    location: str  # file:line
+    snippet: str
+    issue: str
+    options: tuple[str, ...]
+    suggested: int  # index phương án nhân viên đề xuất
+
+
+@dataclass
+class Question:
+    id: str
+    ticket: str
+    agent_id: str
+    stage: str
+    tpl: QuestionTemplate
+    blocking: bool  # True: mọi việc còn lại đều phụ thuộc → dừng hẳn
+    asked_at: str
+    task_before: str | None = None
+    age: int = 0
+    answer: str | None = None
+    answered_at: str | None = None
