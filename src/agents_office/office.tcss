@@ -1,0 +1,73 @@
+Screen {
+    layout: vertical;
+}
+
+#pipeline {
+    height: 3;
+    padding: 1 1 0 1;
+}
+
+#main {
+    height: 1fr;
+}
+
+#floor {
+    width: 1fr;
+    padding: 0 1;
+}
+
+.room {
+    layout: grid;
+    grid-size: 4;
+    grid-gutter: 0 1;
+    height: auto;
+    border: heavy $panel-lighten-2;
+    border-title-color: $text;
+    border-title-style: bold;
+    padding: 0 1;
+    margin-bottom: 1;
+}
+
+.desk {
+    height: 6;
+    min-width: 26;
+    padding: 0 1;
+    background: $surface;
+}
+
+.desk:focus {
+    background: $boost;
+    text-style: none;
+}
+
+#side {
+    width: 52;
+    border-left: vkey $panel-lighten-2;
+}
+
+#detail {
+    height: auto;
+    min-height: 13;
+    border: round $accent;
+    border-title-color: $accent;
+    padding: 0 1;
+}
+
+#tickets {
+    height: 1fr;
+    border: round $panel-lighten-2;
+}
+
+#log {
+    height: 1fr;
+    border: round $panel-lighten-2;
+}
+
+#cmd {
+    dock: bottom;
+    display: none;
+}
+
+#cmd.visible {
+    display: block;
+}
