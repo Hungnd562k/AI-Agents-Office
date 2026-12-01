@@ -3,7 +3,10 @@ name = "agents-office"
 version = "0.1.0"
 description = "TUI văn phòng AI agents — vỏ giao diện, dữ liệu giả lập"
 requires-python = ">=3.11"
-dependencies = ["textual>=1.0"]
+dependencies = [
+    "mcp>=1.10",
+    "textual>=1.0",
+]
 
 [project.scripts]
 agents-office = "agents_office.cli:main"

@@ -63,7 +63,10 @@ src/agents_office/
   source.py     # OfficeSource: interface duy nhất UI dùng để đọc/ghi trạng thái văn phòng
   simulator.py  # SimulatedOffice: cài đặt OfficeSource bằng dữ liệu giả lập
   events.py     # EventLogOffice: cài đặt OfficeSource từ event log; ghi/đọc/chờ câu trả lời
-  cli.py        # agents-office [--events] | emit | ask | answer
+  cli.py        # agents-office [--events] | emit | ask | answer | launch | hook | mcp
+  hooks.py      # hook Claude Code → agent_status
+  mcp_server.py # MCP server "office": ask_director, check_answer, report_*
+  launch.py     # mở phiên Claude Code dưới danh nghĩa một nhân viên
   widgets.py    # Desk (sprite ASCII), Room, PipelineBar, hộp câu hỏi, chi tiết agent/ticket
   app.py        # Textual App, layout, phím tắt
   office.tcss   # style
@@ -72,9 +75,13 @@ tests/
   test_simulator.py  # pipeline, QC FAIL/BLOCKED, câu hỏi chặn/không chặn, dùng lại quyết định
   test_app.py        # UI: trả lời qua modal, Esc để sau, tạo ticket
   test_events.py     # event log: replay, đọc tăng dần, event hỏng, kênh trả lời, CLI
+  test_claude_integration.py  # hook, MCP server (client in-process), launch
 ```
 
 ## Nối agent thật
+
+Mở một nhân viên là phiên Claude Code thật: `agents-office launch a5 --ticket HDBCD-1201`
+(hook + MCP `ask_director` + prompt theo role). Hướng dẫn: [docs/claude-code.md](docs/claude-code.md).
 
 Agent/hook ghi event bằng `agents-office emit …`, hỏi giám đốc bằng `agents-office ask …`
 (chờ và nhận câu trả lời qua stdout), UI chạy với `--events`. Đặc tả: [docs/events.md](docs/events.md).

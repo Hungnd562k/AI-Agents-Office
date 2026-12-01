@@ -6,6 +6,9 @@
   agents-office ask --ticket … --agent … --topic … --location … --issue … -o A -o B
                                         # hỏi giám đốc, chờ và in câu trả lời ra stdout
   agents-office answer QID "câu trả lời"  # giám đốc trả lời không qua UI
+  agents-office launch a4 --ticket T [-p PROMPT] [-- claude args]
+                                        # mở phiên Claude Code dưới danh nghĩa nhân viên a4
+  agents-office hook | mcp              # Claude Code tự gọi (do launch cấu hình)
 
 Đường dẫn log: --events, hoặc biến môi trường AGENTS_OFFICE_EVENTS.
 """
@@ -67,36 +70,28 @@ def cmd_emit(args) -> int:
 
 
 def cmd_ask(args) -> int:
-    path = _path(args)
-    decided = events.find_decision(path, args.ticket, args.topic)
-    if decided:
-        qid, answer = decided
-        events.append_event(path, "decision_reused", by=args.agent, ticket=args.ticket,
-                            agent=args.agent, question=qid)
-        print(f"{qid}: dùng lại quyết định đã chốt", file=sys.stderr)
-        print(answer)
-        return 0
-
     snippet = Path(args.snippet_file).read_text() if args.snippet_file else (args.snippet or "")
-    qid = args.id or events.new_id("Q")
     try:
-        events.append_event(
-            path, "question_asked", by=args.agent, question=qid, ticket=args.ticket,
-            agent=args.agent, topic=args.topic, location=args.location, snippet=snippet,
-            issue=args.issue, options=args.option, suggested=args.suggested,
-            blocking=args.blocking, **({"stage": args.stage} if args.stage else {}))
+        res = events.ask(_path(args), ticket=args.ticket, agent=args.agent, topic=args.topic,
+                         location=args.location, issue=args.issue, options=args.option,
+                         suggested=args.suggested, snippet=snippet, blocking=args.blocking,
+                         stage=args.stage, qid=args.id, wait=not args.no_wait,
+                         timeout=args.timeout)
     except ValueError as e:
         print(f"lỗi: {e}", file=sys.stderr)
         return 1
-    print(qid, file=sys.stderr)
-    if args.no_wait:
-        print(qid)
+    if res.reused:
+        print(f"{res.question}: dùng lại quyết định đã chốt", file=sys.stderr)
+        print(res.answer)
         return 0
-    answer = events.wait_answer(path, qid, timeout=args.timeout)
-    if answer is None:
-        print(f"{qid}: hết thời gian chờ, chưa có câu trả lời", file=sys.stderr)
+    print(res.question, file=sys.stderr)
+    if args.no_wait:
+        print(res.question)
+        return 0
+    if res.answer is None:
+        print(f"{res.question}: hết thời gian chờ, chưa có câu trả lời", file=sys.stderr)
         return EXIT_TIMEOUT
-    print(answer)
+    print(res.answer)
     return 0
 
 
@@ -104,6 +99,37 @@ def cmd_answer(args) -> int:
     events.append_event(_path(args), "question_answered", by="director",
                         question=args.question, answer=args.text)
     return 0
+
+
+def cmd_hook(args) -> int:
+    from agents_office import hooks
+    return hooks.run()
+
+
+def cmd_mcp(args) -> int:
+    from agents_office import mcp_server
+    mcp_server.main()
+    return 0
+
+
+def cmd_launch(args) -> int:
+    from agents_office import launch
+    path = _path(args)
+    extra = args.claude_args
+    try:
+        plan = launch.build_plan(args.agent, args.ticket, path, prompt=args.print,
+                                 cwd=Path(args.cwd) if args.cwd else None,
+                                 claude=args.claude, extra=extra)
+    except ValueError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print(json.dumps({"cwd": str(plan.cwd) if plan.cwd else None, "env": plan.env,
+                          "argv": plan.argv}, ensure_ascii=False, indent=2))
+        return 0
+    launch.warn_if_unknown_ticket(path, args.ticket)
+    launch.execute(plan)
+    return 0  # không tới đây: execute thay tiến trình
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -150,11 +176,35 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("question")
     sp.add_argument("text")
     sp.set_defaults(func=cmd_answer)
+
+    sp = sub.add_parser("launch", help="mở phiên Claude Code dưới danh nghĩa một nhân viên",
+                        epilog="đối số thêm cho claude đặt sau --, vd: -- --model sonnet")
+    common(sp)
+    sp.add_argument("agent", help="agent id trong roster (a0, a1…)")
+    sp.add_argument("--ticket", required=True)
+    sp.add_argument("--cwd", help="thư mục làm việc (vd worktree của ticket)")
+    sp.add_argument("-p", "--print", metavar="PROMPT",
+                    help="chạy không tương tác với prompt này (claude --print)")
+    sp.add_argument("--claude", default="claude", help="lệnh claude")
+    sp.add_argument("--dry-run", action="store_true", help="chỉ in lệnh sẽ chạy")
+    sp.set_defaults(func=cmd_launch)
+
+    sp = sub.add_parser("hook", help="(Claude Code gọi) đọc JSON hook từ stdin, ghi trạng thái")
+    sp.set_defaults(func=cmd_hook)
+
+    sp = sub.add_parser("mcp", help="(Claude Code gọi) chạy MCP server office qua stdio")
+    sp.set_defaults(func=cmd_mcp)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    claude_args: list[str] = []
+    if argv[:1] == ["launch"] and "--" in argv:  # phần sau -- chuyển nguyên cho claude
+        i = argv.index("--")
+        argv, claude_args = argv[:i], argv[i + 1:]
     args = build_parser().parse_args(argv)
+    args.claude_args = claude_args
     return args.func(args)
 
 

@@ -13,6 +13,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,32 @@ def find_decision(path: Path, ticket: str, topic: str) -> tuple[str, str] | None
         elif event.get("type") == "question_answered" and topics.get(event.get("question")) == topic:
             found = (event["question"], str(event.get("answer")))
     return found
+
+
+@dataclass
+class AskResult:
+    question: str
+    answer: str | None  # None: chưa có (không chờ, hoặc hết thời gian)
+    reused: bool = False  # True: dùng lại quyết định đã chốt, không hỏi mới
+
+
+def ask(path: Path, *, ticket: str, agent: str, topic: str, location: str, issue: str,
+        options: list[str], suggested: int = 0, snippet: str = "", blocking: bool = False,
+        stage: str | None = None, qid: str | None = None, wait: bool = True,
+        timeout: float | None = None) -> AskResult:
+    """Agent hỏi giám đốc. Có quyết định cùng (ticket, topic) thì dùng lại ngay."""
+    decided = find_decision(path, ticket, topic)
+    if decided:
+        append_event(path, "decision_reused", by=agent, ticket=ticket, agent=agent,
+                     question=decided[0])
+        return AskResult(decided[0], decided[1], reused=True)
+    qid = qid or new_id("Q")
+    append_event(path, "question_asked", by=agent, question=qid, ticket=ticket, agent=agent,
+                 topic=topic, location=location, snippet=snippet, issue=issue,
+                 options=list(options), suggested=suggested, blocking=blocking,
+                 **({"stage": stage} if stage else {}))
+    answer = wait_answer(path, qid, timeout=timeout) if wait else None
+    return AskResult(qid, answer)
 
 
 def wait_answer(path: Path, qid: str, timeout: float | None = None,
@@ -337,6 +364,10 @@ class EventLogOffice:
         if status is Status.DONE and a.status is not Status.DONE:
             a.done_count += 1
             a.cooldown = DONE_COOLDOWN
+        if status is Status.WORKING and a.question:
+            q = self._questions.get(a.question)
+            if q is not None and q.answer is None:
+                status = Status.ASKING  # vẫn làm phần độc lập nhưng còn giơ tay chờ trả lời
         a.status = status
         if "task" in e:
             a.task = e["task"]
