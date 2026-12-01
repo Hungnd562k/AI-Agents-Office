@@ -7,6 +7,7 @@ from agents_office.roster import ENV_ROSTER
 def isolated_cwd(tmp_path, monkeypatch):
     """Không để .office/roster.toml hay biến môi trường trên máy ảnh hưởng tới test."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # không đụng building.toml thật
     for var in (ENV_ROSTER, "AGENTS_OFFICE_EVENTS", "AGENTS_OFFICE_AGENT", "AGENTS_OFFICE_TICKET",
-                "AGENTS_OFFICE_SESSION_TICKET"):
+                "AGENTS_OFFICE_SESSION_TICKET", "AGENTS_OFFICE_BUILDING"):
         monkeypatch.delenv(var, raising=False)

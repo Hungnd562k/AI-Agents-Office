@@ -269,7 +269,7 @@ async def test_ui_answer_goes_into_event_log(log):
     seed(log)
     ask(log)
     app = AgentsOfficeApp(EventLogOffice(log))
-    app.paused = True
+    app.office_screen.paused = True
     async with app.run_test() as pilot:
         await pilot.press("question_mark")
         await pilot.pause()

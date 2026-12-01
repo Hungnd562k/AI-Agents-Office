@@ -1,12 +1,15 @@
-"""AI Agents Office — TUI shell."""
+"""AI Agents Office — màn hình một văn phòng (office) và app chạy riêng một office."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
+from collections.abc import Iterable
+
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 
 from agents_office.models import Question
@@ -24,9 +27,12 @@ STATE_LABEL = {
 }
 
 
-class AgentsOfficeApp(App):
-    TITLE = "AI Agents Office"
-    CSS_PATH = "office.tcss"
+class OfficeScreen(Screen):
+    """Một văn phòng: các phòng, bàn nhân viên, pipeline, ticket, log.
+
+    `can_leave=True` khi mở từ tòa nhà: Esc / b quay về sảnh.
+    """
+
     BINDINGS = [
         Binding("question_mark", "answer_next", "Trả lời câu hỏi"),
         Binding("space", "toggle_pause", "Tạm dừng/Chạy"),
@@ -34,12 +40,17 @@ class AgentsOfficeApp(App):
         Binding("plus,equals_sign", "speed(1)", "Nhanh"),
         Binding("minus", "speed(-1)", "Chậm"),
         Binding("escape", "close_cmd", "Đóng", show=False),
-        Binding("q", "quit", "Thoát"),
+        Binding("b", "leave", "Về tòa nhà"),
+        Binding("q", "app.quit", "Thoát"),
     ]
 
-    def __init__(self, office: OfficeSource | None = None) -> None:
+    def __init__(self, office: OfficeSource, *, title: str = "AI Agents Office",
+                 can_leave: bool = False, backlog: Iterable[str] = ()) -> None:
         super().__init__()
-        self.office: OfficeSource = office if office is not None else SimulatedOffice()
+        self.office = office
+        self.title = title
+        self.can_leave = can_leave
+        self._backlog = list(backlog)  # log tòa nhà đã đọc hộ trước khi vào phòng
         self.focus_target: tuple[str, str] | None = None  # ("agent", id) | ("ticket", key)
         self.paused = False
         self.speed_idx = 1
@@ -62,7 +73,6 @@ class AgentsOfficeApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        # Giữ tham chiếu: khi modal mở, query trên app sẽ trỏ vào screen modal.
         self.pipeline = self.query_one(PipelineBar)
         self.detail = self.query_one("#detail", VerticalScroll)
         self.detail_body = self.query_one("#detail-body", Static)
@@ -76,6 +86,9 @@ class AgentsOfficeApp(App):
         self.log_view.border_title = "Hoạt động"
         self.table.add_columns("Ticket", "Stage", "Trạng thái", "BE/FE", "QC✗", "❓")
         self._log(f"Văn phòng mở cửa. [grey50]({self.office.description})[/]")
+        for line in self._backlog:
+            self._log(line)
+        self._backlog = []
         self.set_interval(0.5, self._tick_frames)
         self._restart_sim_timer()
         self._refresh_all()
@@ -103,10 +116,10 @@ class AgentsOfficeApp(App):
 
     def _alert(self, q: Question) -> None:
         a = self.office.agent(q.agent_id)
-        self.notify(f"{a.name} ({a.role.label}) hỏi về {q.ticket}:\n{q.tpl.issue}\n"
+        self.app.notify(f"{a.name} ({a.role.label}) hỏi về {q.ticket}:\n{q.tpl.issue}\n"
                     f"Bấm ? để trả lời.", title=f"❓ {q.id} cần giám đốc xác nhận",
                     severity="warning", timeout=8)
-        self.bell()
+        self.app.bell()
 
     def _tick_frames(self) -> None:
         for desk in self.desks:
@@ -160,7 +173,7 @@ class AgentsOfficeApp(App):
                 self.focus_target = ("ticket", q.ticket)
                 self._refresh_all()
 
-        self.push_screen(QuestionScreen(q, agent), done)
+        self.app.push_screen(QuestionScreen(q, agent), done)
 
     def action_answer_next(self) -> None:
         if self.focus_target and self.focus_target[0] == "agent":
@@ -172,7 +185,7 @@ class AgentsOfficeApp(App):
         if pending:
             self._open_question(pending[0])
         else:
-            self.notify("Không có câu hỏi nào đang chờ.", timeout=3)
+            self.app.notify("Không có câu hỏi nào đang chờ.", timeout=3)
 
     # ----------------------------------------------------------------- events
     def on_desk_selected(self, event: Desk.Selected) -> None:
@@ -214,11 +227,29 @@ class AgentsOfficeApp(App):
         if self.cmd.has_class("visible"):
             self.cmd.remove_class("visible")
             self.desks[0].focus()
+        elif self.can_leave:
+            self.action_leave()
+
+    def action_leave(self) -> None:
+        if self.can_leave:
+            self.dismiss()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "leave":
+            return self.can_leave  # False: ẩn khỏi footer khi chạy riêng một office
+        return True
 
 
-def main() -> None:
-    AgentsOfficeApp().run()
+class AgentsOfficeApp(App):
+    """Chạy thẳng một office (giả lập hoặc `--events`), không qua tòa nhà."""
 
+    TITLE = "AI Agents Office"
+    CSS_PATH = "office.tcss"
 
-if __name__ == "__main__":
-    main()
+    def __init__(self, office: OfficeSource | None = None) -> None:
+        super().__init__()
+        self.office: OfficeSource = office if office is not None else SimulatedOffice()
+        self.office_screen = OfficeScreen(self.office)
+
+    def on_mount(self) -> None:
+        self.push_screen(self.office_screen)

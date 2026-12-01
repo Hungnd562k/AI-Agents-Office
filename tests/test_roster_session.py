@@ -119,12 +119,12 @@ def test_event_log_uses_custom_roster(template, tmp_path):
 async def test_app_draws_custom_roster(template, tmp_path):
     office = EventLogOffice(tmp_path / "ev.jsonl", roster=load_roster(template))
     app = AgentsOfficeApp(office)
-    app.paused = True
+    app.office_screen.paused = True
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert len(app.desks) == 5
-        assert "Python app team" in app.sub_title
-        assert "Kế hoạch" in str(app.query_one(PipelineBar).render())
+        assert len(app.office_screen.desks) == 5
+        assert "Python app team" in app.office_screen.sub_title
+        assert "Kế hoạch" in str(app.screen.query_one(PipelineBar).render())
 
 
 # ------------------------------------------------------- ticket theo phiên

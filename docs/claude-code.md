@@ -8,6 +8,7 @@ và gắn sẵn ba thứ:
 | **Hook** (`agents-office hook`) | SessionStart, UserPromptSubmit, PreToolUse, Notification, Stop, SessionEnd → `agent_status`. Bàn nhân viên hiện việc đang làm (`Sửa FeeService.cs`, `$ Chạy test`…). |
 | **MCP server `office`** (`agents-office mcp`) | Tool cho agent: `ask_director`, `check_answer`, `report_progress`, `report_done`, `report_qc`. |
 | **Prompt theo role** | Nhiệm vụ của role (từ `roster.py`) + quy tắc: code nhập nhằng thì hỏi, không đoán. |
+| **Prompt của office** | `.office/OFFICE.md` (nếu có, sinh bởi phím `a`) đặt trước prompt theo role; token của office vào môi trường. Xem [office-setup.md](office-setup.md). |
 
 Agent, ticket, file log và đội hình được truyền qua biến môi trường `AGENTS_OFFICE_AGENT`,
 `AGENTS_OFFICE_TICKET`, `AGENTS_OFFICE_EVENTS`, `AGENTS_OFFICE_ROSTER`. `MCP_TOOL_TIMEOUT` được đặt 24h để
@@ -26,6 +27,10 @@ uv run agents-office --events
 git worktree add ../aao-dev1 -b agent/dev1
 uv run agents-office launch dev1 --cwd ../aao-dev1
 ```
+
+Nếu bộ service đã được thêm vào tòa nhà (`agents-office building add`), dùng
+`launch dev1 --office KEY`: event log, đội hình và thư mục làm việc lấy theo office đó, nên chạy
+từ thư mục nào cũng được. `--cwd`, `--events`, `--roster` vẫn ghi đè được từng phần.
 
 Không truyền `--ticket` thì `launch` tự tạo một **ticket theo phiên** (`S-dev1-xxxx`, tiêu đề lấy từ
 `-p` nếu có), đặt vào stage đầu tiên có role của nhân viên đó, và hook `SessionEnd` tự đóng ticket

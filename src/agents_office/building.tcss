@@ -1,0 +1,182 @@
+/* ------------------------------------------------------------- tòa nhà */
+#bmain {
+    height: 1fr;
+}
+
+#tower {
+    width: 1fr;
+    padding: 0 2;
+}
+
+#roof {
+    width: 100%;
+    height: 3;
+    margin-top: 1;
+}
+
+.floor {
+    height: 5;
+    padding: 0 1;
+    border: heavy $panel-lighten-2;
+    border-title-color: $text;
+    border-title-style: bold;
+    background: $surface;
+}
+
+.floor:focus {
+    border: heavy $accent;
+    background: $boost;
+    text-style: none;
+}
+
+.floor.asking {
+    border: heavy #ff5fd7;
+}
+
+.floor.asking:focus {
+    border: double #ff5fd7;
+}
+
+.floor.broken {
+    border: heavy $error 50%;
+}
+
+#lobby {
+    width: 100%;
+    height: auto;
+    margin-bottom: 1;
+}
+
+#bside {
+    width: 64;
+    border-left: vkey $panel-lighten-2;
+}
+
+#floor-detail {
+    height: 2fr;
+    border: round $accent;
+    border-title-color: $accent;
+    padding: 0 1;
+}
+
+#inbox {
+    height: 1fr;
+    border: round #ff5fd7;
+    border-title-color: #ff5fd7;
+}
+
+/* ------------------------------------------------- thiết lập văn phòng */
+#setup {
+    padding: 0 2;
+}
+
+.q-intro {
+    color: $text-muted;
+    margin: 1 0;
+}
+
+.q-section {
+    text-style: bold;
+    color: #00d7d7;
+    margin-top: 1;
+    border-bottom: solid #00d7d7 30%;
+}
+
+.q-field {
+    height: auto;
+    width: 1fr;
+    margin-right: 1;
+}
+
+.q-row {
+    height: auto;
+}
+
+.q-label {
+    margin-top: 1;
+    text-style: bold;
+}
+
+.q-hint {
+    color: $text-muted;
+    text-style: italic;
+}
+
+.q-switch {
+    height: auto;
+    margin-top: 1;
+}
+
+.q-switch Label {
+    padding: 1 1;
+}
+
+.toggle-box {
+    height: auto;
+    border-left: thick #00d7d7 40%;
+    padding-left: 1;
+}
+
+#project, #docs {
+    height: 5;
+}
+
+#repos {
+    height: auto;
+}
+
+.repo-row {
+    height: auto;
+    margin-top: 1;
+}
+
+.repo-url {
+    width: 3fr;
+}
+
+.repo-note {
+    width: 1fr;
+}
+
+.repo-pat {
+    width: 2fr;
+}
+
+.repo-del {
+    min-width: 5;
+    width: 5;
+}
+
+#add-repo, #detect {
+    margin-top: 1;
+}
+
+#errors {
+    margin-top: 1;
+    height: auto;
+}
+
+#setup-actions {
+    height: auto;
+    margin: 1 0 2 0;
+}
+
+#setup-actions Button {
+    margin-right: 2;
+}
+
+SetupResultScreen {
+    align: center middle;
+    background: $background 60%;
+}
+
+#result-box {
+    width: 96;
+    height: auto;
+    max-height: 90%;
+    border: heavy #3fbf3f;
+    border-title-color: #3fbf3f;
+    border-title-style: bold;
+    background: $surface;
+    padding: 1 2;
+}

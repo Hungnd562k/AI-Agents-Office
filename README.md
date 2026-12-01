@@ -8,14 +8,46 @@ Có hai nguồn dữ liệu: **giả lập** (mặc định) và **event log JSO
 ## Chạy
 
 ```bash
-uv run agents-office        # dữ liệu giả lập (hoặc: uv run python -m agents_office)
-uv run agents-office --events [PATH]   # đọc event log, mặc định .office/events.jsonl
+uv run agents-office        # tòa nhà: mỗi tầng là một office (hoặc: uv run python -m agents_office)
+uv run agents-office --demo # vào thẳng một office dữ liệu giả lập
+uv run agents-office --events [PATH]   # vào thẳng office đọc event log, mặc định .office/events.jsonl
+uv run agents-office building add PATH --project "mô tả"   # thêm một office thành tầng mới
 uv run agents-office roster [--init]    # xem đội hình / tạo .office/roster.toml mẫu
 uv run pytest               # test logic simulator + UI (Textual pilot)
 ```
 
-| Phím | Tác dụng |
+## Tòa nhà
+
+Mỗi bộ service có workflow riêng là một **office**, và mỗi office là một tầng của tòa nhà.
+Office giữ event log và đội hình riêng trong thư mục của nó (`<path>/.office/`), không dùng chung gì
+với office khác. Tòa nhà chỉ đọc các log đó để hiện tổng quan và gom câu hỏi về một hộp thư.
+
+```bash
+agents-office building add ~/work/cd-host-suite --name CD_NOVA_AI \
+  --project "Tiền gửi có kỳ hạn: API .NET + web Angular"
+agents-office building add . --project "Chính tool này: TUI Python/Textual"
+agents-office building                  # liệt kê các tầng
+agents-office launch dev1 --office ai-agents-office   # mở phiên agent của office đó
+```
+
+Danh sách tầng lưu ở `~/.config/agents-office/building.toml` (đổi bằng `$AGENTS_OFFICE_BUILDING`
+hoặc `--building`). Sửa tay file này rồi bấm `r` trong UI để tải lại. Tòa nhà chưa có office nào
+thì hiện một phòng mẫu chạy giả lập.
+
+| Phím ở tòa nhà | Tác dụng |
 | --- | --- |
+| ↑ / ↓ (j / k), Tab | Chọn tầng; bên phải hiện dự án, thư mục, workflow, nhân sự, lệnh mở phiên |
+| Enter / click đúp | Vào phòng (office) của tầng đó |
+| ? | Trả lời câu hỏi đang chờ (ưu tiên tầng đang chọn) |
+| a | Thêm văn phòng: hỏi repo/Jira/CI-CD…, dò công cụ, hình thành workflow ([docs/office-setup.md](docs/office-setup.md)) |
+| e | Sửa thiết lập của tầng đang chọn |
+| Enter trong hộp thư | Trả lời đúng câu hỏi đó |
+| r | Tải lại `building.toml` |
+| q | Thoát |
+
+| Phím trong office | Tác dụng |
+| --- | --- |
+| Esc / b | Về tòa nhà (khi vào từ tòa nhà) |
 | Tab / Shift+Tab / click | Chọn nhân viên, xem chi tiết |
 | ? | Trả lời câu hỏi đang chờ (của nhân viên đang chọn, hoặc câu cũ nhất) |
 | Enter / click bàn đang giơ tay | Mở câu hỏi của nhân viên đó |
@@ -65,12 +97,18 @@ src/agents_office/
   source.py     # OfficeSource: interface duy nhất UI dùng để đọc/ghi trạng thái văn phòng
   simulator.py  # SimulatedOffice: cài đặt OfficeSource bằng dữ liệu giả lập
   events.py     # EventLogOffice: cài đặt OfficeSource từ event log; ghi/đọc/chờ câu trả lời
-  cli.py        # agents-office [--events] | emit | ask | answer | launch | hook | mcp
+  building.py   # tòa nhà: danh sách office (building.toml), mỗi office một log + đội hình
+  building_app.py  # màn hình tòa nhà: các tầng, hộp thư câu hỏi chung, vào phòng
+  building.tcss # style tòa nhà
+  setup_screen.py  # màn hình hỏi khi thêm/sửa văn phòng (phím a / e)
+  office_setup.py  # câu trả lời → office.toml, token (secrets.toml), roster, OFFICE.md
+  discovery.py  # dò CLI, MCP server, skill trên máy
+  cli.py        # agents-office [--demo|--events] | building | emit | ask | answer | launch | …
   hooks.py      # hook Claude Code → agent_status
   mcp_server.py # MCP server "office": ask_director, check_answer, report_*
   launch.py     # mở phiên Claude Code dưới danh nghĩa một nhân viên
   widgets.py    # Desk (sprite ASCII), Room, PipelineBar, hộp câu hỏi, chi tiết agent/ticket
-  app.py        # Textual App, layout, phím tắt
+  app.py        # OfficeScreen (một văn phòng) + app chạy riêng một office
   office.tcss   # style
 
 tests/
@@ -79,6 +117,8 @@ tests/
   test_events.py     # event log: replay, đọc tăng dần, event hỏng, kênh trả lời, CLI
   test_claude_integration.py  # hook, MCP server (client in-process), launch
   test_roster_session.py      # đội hình TOML, ticket theo phiên, lexer theo đuôi file
+  test_building.py   # building.toml, CLI building, launch --office, màn hình tòa nhà
+  test_office_setup.py  # dò công cụ, token, sinh workflow/prompt, launch, form thiết lập
 ```
 
 ## Nối agent thật

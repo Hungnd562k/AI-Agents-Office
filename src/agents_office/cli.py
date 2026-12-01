@@ -1,12 +1,14 @@
 """Dòng lệnh.
 
-  agents-office                         # UI với dữ liệu giả lập
-  agents-office --events [PATH]         # UI đọc event log (mặc định .office/events.jsonl)
+  agents-office                         # tòa nhà: mỗi tầng là một office (bộ service)
+  agents-office --demo                  # một office dữ liệu giả lập
+  agents-office --events [PATH]         # vào thẳng một office đọc event log
+  agents-office building [list|add|remove]  # quản lý các office trong tòa nhà
   agents-office emit TYPE k=v ...       # agent/hook ghi một event
   agents-office ask --ticket … --agent … --topic … --location … --issue … -o A -o B
                                         # hỏi giám đốc, chờ và in câu trả lời ra stdout
   agents-office answer QID "câu trả lời"  # giám đốc trả lời không qua UI
-  agents-office launch a4 [--ticket T] [-p PROMPT] [-- claude args]
+  agents-office launch a4 [--office KEY] [--ticket T] [-p PROMPT] [-- claude args]
                                         # mở phiên Claude Code dưới danh nghĩa nhân viên a4
                                         # (không --ticket: tự tạo ticket theo phiên)
   agents-office roster [--init]         # xem đội hình / tạo .office/roster.toml mẫu
@@ -23,6 +25,7 @@ import sys
 from pathlib import Path
 
 from agents_office import events
+from agents_office.building import BuildingError, OfficeEntry, load_building, save_building, slug
 from agents_office.roster import DEFAULT_ROSTER_PATH, RosterError, resolve_roster, roster_template
 
 EXIT_TIMEOUT = 2
@@ -52,6 +55,16 @@ def _path(args) -> Path:
 def cmd_ui(args) -> int:
     from agents_office.app import AgentsOfficeApp
 
+    if args.ui_events is None and not args.demo:
+        from agents_office.building_app import BuildingApp
+        try:
+            building = load_building(args.building)
+        except BuildingError as e:
+            print(f"lỗi: {e}", file=sys.stderr)
+            return 1
+        BuildingApp(building).run()
+        return 0
+
     office = None
     if args.ui_events is not None:
         try:
@@ -61,7 +74,7 @@ def cmd_ui(args) -> int:
             return 1
         office = events.EventLogOffice(args.ui_events or events.default_path(), roster=roster)
     elif args.roster:
-        print("chú ý: --roster chỉ áp dụng khi chạy với --events; giả lập dùng đội hình mặc định",
+        print("chú ý: --roster chỉ áp dụng khi chạy với --events; --demo dùng đội hình mặc định",
               file=sys.stderr)
     AgentsOfficeApp(office).run()
     return 0
@@ -127,16 +140,24 @@ def cmd_launch(args) -> int:
     from agents_office import launch
     path = _path(args)
     extra = args.claude_args
+    cwd = Path(args.cwd) if args.cwd else None
     try:
-        plan = launch.build_plan(args.agent, args.ticket, path,
-                                 roster=resolve_roster(args.roster), prompt=args.print,
-                                 cwd=Path(args.cwd) if args.cwd else None,
-                                 claude=args.claude, extra=extra)
+        if args.office:  # log, đội hình và thư mục lấy theo office trong tòa nhà
+            entry = load_building(args.building).get(args.office)
+            path = Path(args.events) if args.events else entry.events_path
+            roster = resolve_roster(args.roster) if args.roster else entry.load_roster()
+            cwd = cwd or entry.path
+        else:
+            roster = resolve_roster(args.roster)
+        plan = launch.build_plan(args.agent, args.ticket, path, roster=roster,
+                                 prompt=args.print, cwd=cwd, claude=args.claude, extra=extra)
     except ValueError as e:
         print(f"lỗi: {e}", file=sys.stderr)
         return 1
     if args.dry_run:
         print(json.dumps({"cwd": str(plan.cwd) if plan.cwd else None, "env": plan.env,
+                          "secret_env": {k: "***" for k in plan.secret_env},
+                          "office_doc": str(plan.office_doc) if plan.office_doc else None,
                           "ticket": plan.ticket, "session": plan.session is not None,
                           "argv": plan.argv}, ensure_ascii=False, indent=2))
         return 0
@@ -147,6 +168,58 @@ def cmd_launch(args) -> int:
         launch.warn_if_unknown_ticket(path, plan.ticket)
     launch.execute(plan)
     return 0  # không tới đây: execute thay tiến trình
+
+
+def cmd_building(args) -> int:
+    try:
+        b = load_building(args.building)
+    except BuildingError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    if args.action == "add":
+        root = Path(args.path).expanduser().resolve()
+        if not root.is_dir():
+            print(f"lỗi: không có thư mục {root}", file=sys.stderr)
+            return 1
+        key = args.key or slug(root.name)
+        if any(o.key == key for o in b.offices):
+            print(f"lỗi: office '{key}' đã có (dùng --key khác)", file=sys.stderr)
+            return 1
+        entry = OfficeEntry(key=key, name=args.name or root.name, path=root,
+                            project=args.project or "",
+                            events=Path(args.office_events).resolve() if args.office_events else None,
+                            roster=Path(args.office_roster).resolve() if args.office_roster else None)
+        try:
+            entry.load_roster()
+        except RosterError as e:
+            print(f"lỗi: {e}", file=sys.stderr)
+            return 1
+        b.offices.append(entry)
+        target = save_building(b)
+        print(f"đã thêm '{key}' vào tầng {len(b.offices)} ({target})")
+        return 0
+    if args.action == "remove":
+        before = len(b.offices)
+        b.offices = [o for o in b.offices if o.key != args.key]
+        if len(b.offices) == before:
+            print(f"lỗi: không có office '{args.key}'", file=sys.stderr)
+            return 1
+        save_building(b)
+        print(f"đã xóa '{args.key}' (event log và đội hình của nó vẫn giữ nguyên)")
+        return 0
+    print(f"{b.name} ({b.source})")
+    if not b.offices:
+        print("  chưa có office nào: agents-office building add PATH --project \"mô tả\"")
+    for i, o in reversed(list(enumerate(b.offices, 1))):
+        try:
+            team = o.load_roster().name
+        except RosterError as e:
+            team = f"lỗi đội hình: {e}"
+        print(f"\n  Tầng {i}  {o.key:<12} {o.name}")
+        print(f"          dự án:    {o.project or '(chưa mô tả)'}")
+        print(f"          thư mục:  {o.path}")
+        print(f"          workflow: {team}")
+    return 0
 
 
 def cmd_roster(args) -> int:
@@ -179,6 +252,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--events", dest="ui_events", nargs="?", const="", default=None,
                    metavar="PATH", help="chạy UI trên event log thay vì giả lập")
     p.add_argument("--roster", metavar="TOML", help="file đội hình (mặc định .office/roster.toml)")
+    p.add_argument("--demo", action="store_true", help="vào thẳng một office dữ liệu giả lập")
+    p.add_argument("--building", metavar="TOML", help="file tòa nhà (mặc định "
+                   "$AGENTS_OFFICE_BUILDING hoặc ~/.config/agents-office/building.toml)")
     p.set_defaults(func=cmd_ui)
     sub = p.add_subparsers(dest="cmd")
 
@@ -224,6 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
                         epilog="đối số thêm cho claude đặt sau --, vd: -- --model sonnet")
     common(sp)
     sp.add_argument("agent", help="id nhân viên (xem `agents-office roster`)")
+    sp.add_argument("--office", metavar="KEY",
+                    help="office trong tòa nhà: tự lấy event log, đội hình và thư mục của nó")
+    sp.add_argument("--building", metavar="TOML", help="file tòa nhà")
     sp.add_argument("--ticket", help="ticket đang làm; bỏ trống thì tạo ticket theo phiên")
     sp.add_argument("--roster", metavar="TOML", help="file đội hình")
     sp.add_argument("--cwd", help="thư mục làm việc (vd worktree của ticket)")
@@ -232,6 +311,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--claude", default="claude", help="lệnh claude")
     sp.add_argument("--dry-run", action="store_true", help="chỉ in lệnh sẽ chạy")
     sp.set_defaults(func=cmd_launch)
+
+    sp = sub.add_parser("building", help="quản lý các office (tầng) trong tòa nhà")
+    sp.add_argument("--building", metavar="TOML", help="file tòa nhà")
+    bsub = sp.add_subparsers(dest="action")
+    sp.set_defaults(func=cmd_building, action="list")
+    bsub.add_parser("list", help="liệt kê các tầng")
+    add = bsub.add_parser("add", help="thêm một office (bộ service) thành tầng mới trên cùng")
+    add.add_argument("path", nargs="?", default=".", help="thư mục gốc của bộ service")
+    add.add_argument("--key", help="định danh ngắn (mặc định: tên thư mục)")
+    add.add_argument("--name", help="tên phòng (mặc định: tên thư mục)")
+    add.add_argument("--project", help="phòng này làm dự án gì (hiện trên tầng)")
+    add.add_argument("--events", dest="office_events", metavar="PATH",
+                     help="event log (mặc định <path>/.office/events.jsonl)")
+    add.add_argument("--roster", dest="office_roster", metavar="TOML",
+                     help="đội hình (mặc định <path>/.office/roster.toml nếu có)")
+    rm = bsub.add_parser("remove", help="bỏ một office khỏi tòa nhà")
+    rm.add_argument("key")
 
     sp = sub.add_parser("roster", help="xem đội hình hiện tại, hoặc tạo file mẫu")
     sp.add_argument("--roster", metavar="TOML", help="file đội hình cần xem")

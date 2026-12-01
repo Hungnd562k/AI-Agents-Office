@@ -21,7 +21,7 @@ def office_with_question() -> tuple[SimulatedOffice, str]:
 
 def paused_app(office: SimulatedOffice) -> AgentsOfficeApp:
     app = AgentsOfficeApp(office)
-    app.paused = True  # không để timer giả lập chạy chen vào test
+    app.office_screen.paused = True  # không để timer giả lập chạy chen vào test
     return app
 
 
@@ -31,7 +31,7 @@ async def test_app_renders_injected_office():
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.office is office
-        table = app.query_one("#tickets", DataTable)
+        table = app.screen.query_one("#tickets", DataTable)
         assert table.row_count == len(office.tickets)
 
 
@@ -49,7 +49,7 @@ async def test_answer_question_through_modal():
         await pilot.pause()
         assert not isinstance(app.screen, QuestionScreen)
         assert q.answer == q.tpl.options[0]
-        assert app.focus_target == ("ticket", q.ticket)
+        assert app.office_screen.focus_target == ("ticket", q.ticket)
 
 
 async def test_escape_postpones_question():

@@ -11,7 +11,7 @@ import os
 import shlex
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agents_office import events
@@ -41,6 +41,9 @@ class LaunchPlan:
     ticket: str
     session: SessionTicket | None = None
     agent: str = ""
+    # token của office: chỉ đưa vào môi trường tiến trình claude, không vào argv/MCP config/dry-run
+    secret_env: dict[str, str] = field(default_factory=dict)
+    office_doc: Path | None = None  # .office/OFFICE.md được đặt trước prompt theo role
 
 
 def role_prompt(agent: Agent, ticket: str, session: bool = False) -> str:
@@ -62,7 +65,7 @@ Chỉ làm phần việc của vai trò này; việc thuộc vai trò khác thì
 ## Báo cáo (tool của MCP server "office")
 - Bắt đầu mỗi phần việc lớn: report_progress(task) với mô tả ngắn.
 - Xong phần việc: report_done(summary) kèm kết quả cụ thể (commit SHA, kết quả test…).
-{"- Kết luận QC: report_qc(result=PASS|FAIL, evidence)." if r.key == "qc" else ""}
+{"- Kết luận QC: report_qc(result=PASS|FAIL, evidence)." if r.key in ("qc", "tester") else ""}
 
 ## Khi logic code nhập nhằng: hỏi, không đoán
 Khi không rõ chủ ý người viết (bug hay cố ý, spec và code mâu thuẫn, xử lý biên/NULL/làm
@@ -111,6 +114,18 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     if roster.source:
         env[ENV_ROSTER] = str(roster.source)
 
+    # Prompt chung của office đứng trước, giống hệt nhau cho mọi agent → dùng chung prompt cache.
+    from agents_office.office_setup import PROMPT_NAME, launch_env
+    office_dir = events_path.parent
+    doc = office_dir / PROMPT_NAME
+    system_prompt = role_prompt(agent, ticket, session=session is not None)
+    if doc.is_file():
+        system_prompt = doc.read_text(encoding="utf-8").rstrip() + "\n\n" + system_prompt
+    secret_env = launch_env(office_dir)
+    env.update({k: v for k, v in secret_env.items() if not k.endswith("_TOKEN")
+                and k not in ("GITLAB_TOKEN", "GH_TOKEN", "JIRA_API_TOKEN")})
+    secret_env = {k: v for k, v in secret_env.items() if k not in env}
+
     hook_cmd = shlex.join(_office_cmd("hook"))
     hook_entry = [{"hooks": [{"type": "command", "command": hook_cmd, "timeout": 10}]}]
     settings = {"hooks": {name: ([{"matcher": "*", **hook_entry[0]}] if name == "PreToolUse"
@@ -122,14 +137,15 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     argv = [claude,
             "--settings", json.dumps(settings, ensure_ascii=False),
             "--mcp-config", json.dumps(mcp, ensure_ascii=False),
-            "--append-system-prompt", role_prompt(agent, ticket, session=session is not None),
+            "--append-system-prompt", system_prompt,
             # một chuỗi duy nhất: flag này nhận nhiều giá trị, tránh nuốt đối số phía sau
             "--allowedTools", ",".join(f"mcp__office__{t}" for t in OFFICE_TOOLS),
             *(extra or [])]
     if prompt:
         argv += ["--print", "--", prompt]
     return LaunchPlan(argv=argv, env=env, cwd=cwd, ticket=ticket, session=session,
-                      agent=agent_id)
+                      agent=agent_id, secret_env=secret_env,
+                      office_doc=doc if doc.is_file() else None)
 
 
 def open_session_ticket(plan: LaunchPlan, events_path: Path) -> None:
@@ -158,4 +174,4 @@ def execute(plan: LaunchPlan) -> None:
     """Thay tiến trình hiện tại bằng claude (giữ nguyên terminal cho phiên tương tác)."""
     if plan.cwd:
         os.chdir(plan.cwd)
-    os.execvpe(plan.argv[0], plan.argv, {**os.environ, **plan.env})
+    os.execvpe(plan.argv[0], plan.argv, {**os.environ, **plan.env, **plan.secret_env})
