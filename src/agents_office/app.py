@@ -11,7 +11,8 @@ from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 
 from agents_office.models import Question
 from agents_office.roster import ROOMS, STAGES
-from agents_office.simulator import Office
+from agents_office.simulator import SimulatedOffice
+from agents_office.source import OfficeSource
 from agents_office.widgets import (Desk, PipelineBar, QuestionScreen, Room,
                                    render_agent, render_ticket)
 
@@ -37,9 +38,9 @@ class AgentsOfficeApp(App):
         Binding("q", "quit", "Thoát"),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, office: OfficeSource | None = None) -> None:
         super().__init__()
-        self.office = Office()
+        self.office: OfficeSource = office if office is not None else SimulatedOffice()
         self.focus_target: tuple[str, str] | None = None  # ("agent", id) | ("ticket", key)
         self.paused = False
         self.speed_idx = 1
@@ -75,7 +76,7 @@ class AgentsOfficeApp(App):
         self.table.border_title = "Ticket (chọn để xem quyết định)"
         self.log_view.border_title = "Hoạt động"
         self.table.add_columns("Ticket", "Stage", "Trạng thái", "BE/FE", "QC✗", "❓")
-        self._log("Văn phòng mở cửa. [grey50](dữ liệu giả lập)[/]")
+        self._log(f"Văn phòng mở cửa. [grey50]({self.office.description})[/]")
         self.set_interval(0.5, self._tick_frames)
         self._restart_sim_timer()
         self._refresh_all()
@@ -97,8 +98,8 @@ class AgentsOfficeApp(App):
             return
         for line in self.office.tick():
             self._log(line)
-        while self.office.new_questions:
-            self._alert(self.office.new_questions.pop(0))
+        for q in self.office.drain_new_questions():
+            self._alert(q)
         self._refresh_all()
 
     def _alert(self, q: Question) -> None:

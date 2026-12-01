@@ -8,6 +8,7 @@ Hiện tại **chỉ là vỏ giao diện + dữ liệu giả lập**, chưa có
 
 ```bash
 uv run agents-office        # hoặc: uv run python -m agents_office
+uv run pytest               # test logic simulator + UI (Textual pilot)
 ```
 
 | Phím | Tác dụng |
@@ -57,11 +58,16 @@ src/agents_office/
   models.py     # Role, Agent, Ticket, Status, Stage, Question
   questions.py  # mẫu điểm nhập nhằng theo role (giả lập)
   roster.py     # danh sách role, nhân sự, phòng, pipeline — sửa ở đây để đổi đội hình
-  simulator.py  # Office.tick(): giả lập giao việc/chuyển stage (thay bằng backend thật sau)
+  source.py     # OfficeSource: interface duy nhất UI dùng để đọc/ghi trạng thái văn phòng
+  simulator.py  # SimulatedOffice: cài đặt OfficeSource bằng dữ liệu giả lập
   widgets.py    # Desk (sprite ASCII), Room, PipelineBar, hộp câu hỏi, chi tiết agent/ticket
   app.py        # Textual App, layout, phím tắt
   office.tcss   # style
+
+tests/
+  test_simulator.py  # pipeline, QC FAIL/BLOCKED, câu hỏi chặn/không chặn, dùng lại quyết định
+  test_app.py        # UI: trả lời qua modal, Esc để sau, tạo ticket
 ```
 
-Khi nối backend thật: thay `Office` bằng adapter đọc trạng thái agent thật
-(ví dụ poll file/socket/event), giữ nguyên interface `agents`, `tickets`, `tick()`.
+Khi nối backend thật: viết một class cài đặt `OfficeSource` (ví dụ đọc event log/socket)
+rồi truyền vào `AgentsOfficeApp(office=...)`. App không cần sửa.

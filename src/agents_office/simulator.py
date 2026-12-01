@@ -21,12 +21,16 @@ def _now() -> str:
     return datetime.now().strftime("%H:%M")
 
 
-class Office:
+class SimulatedOffice:
+    """Cài đặt `OfficeSource` bằng dữ liệu giả lập."""
+
+    description = "dữ liệu giả lập"
+
     def __init__(self, seed: int | None = None) -> None:
         self.rng = random.Random(seed)
         self.agents: list[Agent] = build_roster()
         self.tickets: list[Ticket] = []
-        self.new_questions: list[Question] = []  # app lấy ra để báo giám đốc
+        self._new_questions: list[Question] = []  # app lấy qua drain_new_questions()
         self._ids = count(1201)
         self._qids = count(1)
         self._samples = list(SAMPLE_TICKETS)
@@ -46,6 +50,10 @@ class Office:
 
     def open_questions(self) -> list[Question]:
         return [q for t in self.tickets for q in t.open_questions()]
+
+    def drain_new_questions(self) -> list[Question]:
+        out, self._new_questions = self._new_questions, []
+        return out
 
     def new_ticket(self, title: str | None = None) -> Ticket:
         if title is None:
@@ -158,7 +166,7 @@ class Office:
             a.status, a.question = Status.ASKING, q.id
             a.task = ("Dừng: chờ trả lời" if q.blocking
                       else "Làm phần độc lập, chờ trả lời")
-            self.new_questions.append(q)
+            self._new_questions.append(q)
             mode = "dừng hẳn" if q.blocking else "làm phần độc lập"
             log.append(f"[#ff5fd7]❓ {a.name}({a.role.label})[/] hỏi {q.id} ({t.key}) "
                        f"tại {tpl.location}, {mode}")
