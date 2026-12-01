@@ -1,0 +1,162 @@
+"""Dòng lệnh.
+
+  agents-office                         # UI với dữ liệu giả lập
+  agents-office --events [PATH]         # UI đọc event log (mặc định .office/events.jsonl)
+  agents-office emit TYPE k=v ...       # agent/hook ghi một event
+  agents-office ask --ticket … --agent … --topic … --location … --issue … -o A -o B
+                                        # hỏi giám đốc, chờ và in câu trả lời ra stdout
+  agents-office answer QID "câu trả lời"  # giám đốc trả lời không qua UI
+
+Đường dẫn log: --events, hoặc biến môi trường AGENTS_OFFICE_EVENTS.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from agents_office import events
+
+EXIT_TIMEOUT = 2
+
+
+def _parse_value(raw: str):
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+def _parse_fields(pairs: list[str]) -> dict:
+    fields = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise SystemExit(f"field phải có dạng key=value: {pair!r}")
+        fields[key] = _parse_value(value)
+    return fields
+
+
+def _path(args) -> Path:
+    return Path(args.events) if args.events else events.default_path()
+
+
+def cmd_ui(args) -> int:
+    from agents_office.app import AgentsOfficeApp
+
+    office = None
+    if args.ui_events is not None:
+        office = events.EventLogOffice(args.ui_events or events.default_path())
+    AgentsOfficeApp(office).run()
+    return 0
+
+
+def cmd_emit(args) -> int:
+    fields = _parse_fields(args.fields)
+    if args.json:
+        fields.update(json.loads(args.json))
+    try:
+        event = events.append_event(_path(args), args.type, by=args.by, **fields)
+    except ValueError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(event, ensure_ascii=False))
+    return 0
+
+
+def cmd_ask(args) -> int:
+    path = _path(args)
+    decided = events.find_decision(path, args.ticket, args.topic)
+    if decided:
+        qid, answer = decided
+        events.append_event(path, "decision_reused", by=args.agent, ticket=args.ticket,
+                            agent=args.agent, question=qid)
+        print(f"{qid}: dùng lại quyết định đã chốt", file=sys.stderr)
+        print(answer)
+        return 0
+
+    snippet = Path(args.snippet_file).read_text() if args.snippet_file else (args.snippet or "")
+    qid = args.id or events.new_id("Q")
+    try:
+        events.append_event(
+            path, "question_asked", by=args.agent, question=qid, ticket=args.ticket,
+            agent=args.agent, topic=args.topic, location=args.location, snippet=snippet,
+            issue=args.issue, options=args.option, suggested=args.suggested,
+            blocking=args.blocking, **({"stage": args.stage} if args.stage else {}))
+    except ValueError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    print(qid, file=sys.stderr)
+    if args.no_wait:
+        print(qid)
+        return 0
+    answer = events.wait_answer(path, qid, timeout=args.timeout)
+    if answer is None:
+        print(f"{qid}: hết thời gian chờ, chưa có câu trả lời", file=sys.stderr)
+        return EXIT_TIMEOUT
+    print(answer)
+    return 0
+
+
+def cmd_answer(args) -> int:
+    events.append_event(_path(args), "question_answered", by="director",
+                        question=args.question, answer=args.text)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="agents-office", description="AI Agents Office")
+    p.add_argument("--events", dest="ui_events", nargs="?", const="", default=None,
+                   metavar="PATH", help="chạy UI trên event log thay vì giả lập")
+    p.set_defaults(func=cmd_ui)
+    sub = p.add_subparsers(dest="cmd")
+
+    def common(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--events", metavar="PATH",
+                        help=f"file log (mặc định ${events.ENV_PATH} hoặc {events.DEFAULT_PATH})")
+
+    sp = sub.add_parser("emit", help="ghi một event")
+    common(sp)
+    sp.add_argument("type", choices=sorted(events.REQUIRED))
+    sp.add_argument("fields", nargs="*", metavar="key=value",
+                    help="giá trị được parse như JSON nếu được (true, 3, [\"a1\"])")
+    sp.add_argument("--json", help="thêm field từ một object JSON")
+    sp.add_argument("--by", default="system", help="ai ghi event (agent id, hook…)")
+    sp.set_defaults(func=cmd_emit)
+
+    sp = sub.add_parser("ask", help="hỏi giám đốc và chờ câu trả lời")
+    common(sp)
+    sp.add_argument("--ticket", required=True)
+    sp.add_argument("--agent", required=True)
+    sp.add_argument("--topic", required=True,
+                    help="khóa điểm nhập nhằng; cùng topic thì dùng lại quyết định cũ")
+    sp.add_argument("--location", required=True, help="file:line")
+    sp.add_argument("--issue", required=True)
+    sp.add_argument("-o", "--option", action="append", required=True)
+    sp.add_argument("--suggested", type=int, default=0, help="index phương án đề xuất")
+    sp.add_argument("--snippet")
+    sp.add_argument("--snippet-file")
+    sp.add_argument("--stage")
+    sp.add_argument("--blocking", action="store_true")
+    sp.add_argument("--id", help="id câu hỏi (mặc định sinh ngẫu nhiên)")
+    sp.add_argument("--timeout", type=float, help="giây; hết giờ thì thoát mã 2")
+    sp.add_argument("--no-wait", action="store_true", help="chỉ ghi câu hỏi, in id rồi thoát")
+    sp.set_defaults(func=cmd_ask)
+
+    sp = sub.add_parser("answer", help="giám đốc trả lời câu hỏi (không qua UI)")
+    common(sp)
+    sp.add_argument("question")
+    sp.add_argument("text")
+    sp.set_defaults(func=cmd_answer)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

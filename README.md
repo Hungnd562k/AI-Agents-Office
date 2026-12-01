@@ -2,12 +2,14 @@
 
 TUI mô phỏng một "văn phòng" AI agents (ý tưởng từ Uncanny Office). Mỗi nhân viên
 ngồi một bàn, gắn nhãn theo role, trạng thái thay đổi theo workflow ticket.
-Hiện tại **chỉ là vỏ giao diện + dữ liệu giả lập**, chưa có backend.
+Có hai nguồn dữ liệu: **giả lập** (mặc định) và **event log JSONL** do agent thật ghi
+(xem [docs/events.md](docs/events.md)).
 
 ## Chạy
 
 ```bash
-uv run agents-office        # hoặc: uv run python -m agents_office
+uv run agents-office        # dữ liệu giả lập (hoặc: uv run python -m agents_office)
+uv run agents-office --events [PATH]   # đọc event log, mặc định .office/events.jsonl
 uv run pytest               # test logic simulator + UI (Textual pilot)
 ```
 
@@ -60,6 +62,8 @@ src/agents_office/
   roster.py     # danh sách role, nhân sự, phòng, pipeline — sửa ở đây để đổi đội hình
   source.py     # OfficeSource: interface duy nhất UI dùng để đọc/ghi trạng thái văn phòng
   simulator.py  # SimulatedOffice: cài đặt OfficeSource bằng dữ liệu giả lập
+  events.py     # EventLogOffice: cài đặt OfficeSource từ event log; ghi/đọc/chờ câu trả lời
+  cli.py        # agents-office [--events] | emit | ask | answer
   widgets.py    # Desk (sprite ASCII), Room, PipelineBar, hộp câu hỏi, chi tiết agent/ticket
   app.py        # Textual App, layout, phím tắt
   office.tcss   # style
@@ -67,7 +71,12 @@ src/agents_office/
 tests/
   test_simulator.py  # pipeline, QC FAIL/BLOCKED, câu hỏi chặn/không chặn, dùng lại quyết định
   test_app.py        # UI: trả lời qua modal, Esc để sau, tạo ticket
+  test_events.py     # event log: replay, đọc tăng dần, event hỏng, kênh trả lời, CLI
 ```
 
-Khi nối backend thật: viết một class cài đặt `OfficeSource` (ví dụ đọc event log/socket)
-rồi truyền vào `AgentsOfficeApp(office=...)`. App không cần sửa.
+## Nối agent thật
+
+Agent/hook ghi event bằng `agents-office emit …`, hỏi giám đốc bằng `agents-office ask …`
+(chờ và nhận câu trả lời qua stdout), UI chạy với `--events`. Đặc tả: [docs/events.md](docs/events.md).
+Nguồn dữ liệu khác (socket, DB…) chỉ cần cài đặt `OfficeSource` rồi truyền vào
+`AgentsOfficeApp(office=...)`.

@@ -1,3 +1,5 @@
-from agents_office.app import main
+import sys
 
-main()
+from agents_office.cli import main
+
+sys.exit(main())
