@@ -27,7 +27,7 @@ from agents_office.models import Question, Status
 from agents_office.roster import RosterError
 from agents_office.simulator import SimulatedOffice
 from agents_office.source import OfficeSource
-from agents_office.widgets import ASK_COLOR, QuestionScreen, badge
+from agents_office.widgets import ASK_COLOR, QuestionScreen, UsagePanel, badge
 
 POLL_SECONDS = 1.0
 BACKLOG = 300
@@ -339,6 +339,7 @@ class BuildingScreen(Screen):
                     yield FloorView(floor)
                 yield Lobby(empty=not self.building.offices, id="lobby")
             with Vertical(id="bside"):
+                yield UsagePanel()
                 with VerticalScroll(id="floor-detail"):
                     yield Static(id="floor-detail-body")
                 yield DataTable(id="inbox", cursor_type="row", zebra_stripes=True)

@@ -17,7 +17,7 @@ from agents_office.models import Question
 from agents_office.simulator import SimulatedOffice
 from agents_office.source import OfficeSource
 from agents_office.widgets import (Desk, NewTicketScreen, PipelineBar, QuestionScreen, Room,
-                                   render_agent, render_ticket)
+                                   UsagePanel, render_agent, render_ticket)
 
 SPEEDS = [3.0, 1.5, 0.8, 0.4]
 STATE_LABEL = {
@@ -70,6 +70,7 @@ class OfficeScreen(Screen):
                 for room in self.office.roster.rooms:
                     yield Room(room, [a for a in self.office.agents if a.room == room])
             with Vertical(id="side"):
+                yield UsagePanel()
                 with VerticalScroll(id="detail"):
                     yield Static(id="detail-body")
                 yield DataTable(id="tickets", cursor_type="row", zebra_stripes=True)

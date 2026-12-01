@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timezone
+from pathlib import Path
 
 from rich.console import Group
 from rich.syntax import Syntax
@@ -15,7 +17,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Checkbox, Input, Label, OptionList, Static, Switch, TextArea
 from textual.widgets.option_list import Option
 
+from agents_office import usage
 from agents_office.models import Agent, Question, Stage, Status, Ticket
+from agents_office.usage import UsageSnapshot, UsageWindow
 
 ASK_COLOR = Status.ASKING.color
 
@@ -219,6 +223,84 @@ def render_ticket(ticket: Ticket, name_of, stages: Sequence[Stage]) -> Text:
             t.append(f"\n {labels.get(h.stage, h.stage)} · {name_of(h.agent_id)}", style=color)
             t.append(f"\n   {h.summary}", style="grey85")
     return t
+
+
+# --------------------------------------------------------------- usage panel
+USAGE_REFRESH_SECONDS = 30
+USAGE_BAR_CELLS = 10
+USAGE_EMPTY = "Chưa có dữ liệu · cần phiên Claude có statusline"
+WEEKDAYS = ("T2", "T3", "T4", "T5", "T6", "T7", "CN")
+MUTED = "grey50"
+
+
+def usage_color(pct: float) -> str:
+    return "#3fbf3f" if pct < 70 else "#d7d700" if pct < 90 else "#e04848"
+
+
+def _usage_line(label: str, w: UsageWindow | None, now: datetime, weekly: bool,
+                stale: bool) -> Text:
+    t = Text(f"{label:<6}", style=MUTED if stale else "bold")
+    if w is None:
+        t.append("—", style=MUTED)
+        return t
+    if w.resets_at is not None and w.resets_at <= now:
+        t.append("░" * USAGE_BAR_CELLS, style=MUTED)
+        t.append("  đã reset", style=MUTED if stale else "italic grey62")
+        return t
+    color = MUTED if stale else usage_color(w.used_percentage)
+    filled = min(USAGE_BAR_CELLS, round(w.used_percentage * USAGE_BAR_CELLS / 100))
+    t.append("█" * filled, style=color)
+    t.append("░" * (USAGE_BAR_CELLS - filled), style=MUTED if stale else "grey35")
+    t.append(f"  {w.used_percentage:>3.0f}%", style=color if stale else f"bold {color}")
+    if w.resets_at is not None:
+        local = w.resets_at.astimezone()
+        when = local.strftime("%H:%M")
+        if weekly:
+            when = f"{WEEKDAYS[local.weekday()]} {when}"
+        t.append(f"  reset {when}", style=MUTED if stale else "grey62")
+    return t
+
+
+def render_usage(snap: UsageSnapshot | None, now: datetime | None = None) -> Text:
+    """Nội dung panel usage: 2 dòng (5h, Tuần), mỗi dòng ≤ 40 ký tự; không dữ liệu thì 1 dòng mờ."""
+    if snap is None:
+        return Text(USAGE_EMPTY, style=f"italic {MUTED}")
+    now = now or datetime.now(timezone.utc)
+    stale = snap.is_stale(now)
+    t = _usage_line("5h", snap.five_hour, now, weekly=False, stale=stale)
+    t.append("\n")
+    t.append_text(_usage_line("Tuần", snap.seven_day, now, weekly=True, stale=stale))
+    return t
+
+
+def usage_subtitle(snap: UsageSnapshot | None, now: datetime | None = None) -> str:
+    if snap is None:
+        return ""
+    at = snap.updated_at.astimezone().strftime("%H:%M")
+    return f"cũ · {at}" if snap.is_stale(now) else f"cập nhật {at}"
+
+
+class UsagePanel(Static):
+    """Usage Claude (cửa sổ 5 giờ + tuần), đọc snapshot do `agents-office statusline` ghi.
+
+    Tự đọc lại file mỗi 30 giây, không phụ thuộc nhịp giả lập."""
+
+    def __init__(self, *, path: Path | None = None, id: str = "usage") -> None:
+        super().__init__(id=id)
+        self.path = path
+        self.snapshot: UsageSnapshot | None = None
+
+    def on_mount(self) -> None:
+        self.border_title = "Usage Claude"
+        self.refresh_usage()
+        self.set_interval(USAGE_REFRESH_SECONDS, self.refresh_usage)
+
+    def refresh_usage(self, now: datetime | None = None) -> None:
+        self.snapshot = usage.load(self.path)
+        now = now or datetime.now(timezone.utc)
+        self.set_class(self.snapshot is not None and self.snapshot.is_stale(now), "stale")
+        self.border_subtitle = usage_subtitle(self.snapshot, now)
+        self.update(render_usage(self.snapshot, now))
 
 
 # -------------------------------------------------------------- question box

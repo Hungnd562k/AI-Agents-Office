@@ -89,6 +89,39 @@ Khi ANALYST, BE, FE hoặc QC gặp đoạn code không rõ chủ ý người vi
 
 Các mẫu câu hỏi giả lập nằm trong `questions.py`.
 
+## Usage Claude (cửa sổ 5 giờ + giới hạn tuần)
+
+Panel "Usage Claude" nằm ở đầu cột phải của cả tòa nhà lẫn từng office:
+
+```
+5h    ████░░░░░░   42%  reset 14:30
+Tuần  ██░░░░░░░░   18%  reset T2 09:00
+                          cập nhật 14:02   (subtitle ở viền dưới)
+```
+
+Thanh xanh dưới 70%, vàng 70–89%, đỏ từ 90%. Giờ reset tính theo giờ máy. Khi giờ reset đã qua,
+dòng đó hiện `đã reset`. Panel tự đọc lại file mỗi 30 giây.
+
+Dữ liệu lấy từ JSON mà Claude Code đưa cho lệnh statusLine (`rate_limits.five_hour` /
+`seven_day`). Lệnh `agents-office statusline` ghi snapshot vào `~/.config/agents-office/usage.json`
+(đổi bằng `$AGENTS_OFFICE_USAGE`) và in một dòng trạng thái ngắn. Tool không đọc credential
+và không gọi API nào.
+
+- Phiên mở bằng `agents-office launch` đã có sẵn statusLine này.
+- Muốn mọi phiên Claude interactive trên máy cập nhật panel, gắn vào statusline toàn cục
+  `~/.claude/settings.json`:
+
+  ```json
+  {"statusLine": {"type": "command", "command": "agents-office statusline"}}
+  ```
+
+  (Không cài `agents-office` vào PATH thì dùng `uv run --project /đường/dẫn/repo agents-office statusline`.)
+
+Giới hạn: statusLine chỉ chạy ở phiên **interactive**. Các phiên `--print` do bộ điều phối chạy
+nền không cập nhật usage. Vì vậy panel ghi `cập nhật HH:MM`, và khi dữ liệu cũ hơn 15 phút thì
+panel chuyển màu mờ, subtitle thành `cũ · HH:MM`. Chưa có file thì panel hiện một dòng mờ
+"Chưa có dữ liệu".
+
 ## Cấu trúc
 
 ```
@@ -112,7 +145,8 @@ src/agents_office/
   hooks.py      # hook Claude Code → agent_status
   mcp_server.py # MCP server "office": ask_director, check_answer, report_*
   launch.py     # mở phiên Claude Code dưới danh nghĩa một nhân viên
-  widgets.py    # Desk (sprite ASCII), Room, PipelineBar, hộp câu hỏi, chi tiết agent/ticket
+  usage.py      # usage Claude 5h/tuần: parse JSON statusLine, ghi/đọc usage.json
+  widgets.py    # Desk (sprite ASCII), Room, PipelineBar, UsagePanel, hộp câu hỏi, chi tiết agent/ticket
   app.py        # OfficeScreen (một văn phòng) + app chạy riêng một office
   office.tcss   # style
 
@@ -125,6 +159,7 @@ tests/
   test_building.py   # building.toml, CLI building, launch --office, màn hình tòa nhà
   test_office_setup.py  # dò công cụ, token, sinh workflow/prompt, launch, form thiết lập
   test_dispatch.py   # mô tả ticket vào prompt, điều phối hết workflow (claude giả), worktree
+  test_usage.py      # usage 5h/tuần: parse, usage.json, CLI statusline, panel ở 80x24 / 160x48
 ```
 
 ## Nối agent thật

@@ -45,6 +45,22 @@ Screen {
     border-left: vkey $panel-lighten-2;
 }
 
+/* usage Claude: cố định 4 dòng (viền + 2 dòng), luôn ở đầu cột phải */
+#usage {
+    height: 4;
+    border: round $panel-lighten-2;
+    border-title-color: $text;
+    border-subtitle-color: $text-muted;
+    padding: 0 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+#usage.stale {
+    border: round $panel;
+    border-subtitle-color: $warning 70%;
+}
+
 #detail {
     height: 2fr;
     border: round $accent;

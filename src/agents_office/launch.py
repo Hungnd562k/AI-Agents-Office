@@ -173,7 +173,10 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     hook_entry = [{"hooks": [{"type": "command", "command": hook_cmd, "timeout": 10}]}]
     settings = {"hooks": {name: ([{"matcher": "*", **hook_entry[0]}] if name == "PreToolUse"
                                  else hook_entry)
-                          for name in HOOK_EVENTS}}
+                          for name in HOOK_EVENTS},
+                # ghi usage 5h/tuần cho panel (chỉ chạy ở phiên interactive)
+                "statusLine": {"type": "command",
+                               "command": shlex.join(_office_cmd("statusline"))}}
     mcp = {"mcpServers": {"office": {"command": sys.executable,
                                      "args": ["-m", "agents_office", "mcp"], "env": env}}}
 

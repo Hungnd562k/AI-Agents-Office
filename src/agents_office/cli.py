@@ -16,7 +16,7 @@
   agents-office dispatch [--office KEY] [--once]
                                         # chạy bộ điều phối không cần TUI (mặc định: mọi office)
   agents-office roster [--init]         # xem đội hình / tạo .office/roster.toml mẫu
-  agents-office hook | mcp              # Claude Code tự gọi (do launch cấu hình)
+  agents-office hook | mcp | statusline # Claude Code tự gọi (do launch cấu hình)
 
 Đường dẫn log: --events, hoặc biến môi trường AGENTS_OFFICE_EVENTS.
 """
@@ -132,6 +132,31 @@ def cmd_answer(args) -> int:
 def cmd_hook(args) -> int:
     from agents_office import hooks
     return hooks.run()
+
+
+def cmd_statusline(args) -> int:
+    """statusLine của Claude Code: ghi snapshot usage nếu có, in một dòng. Luôn exit 0."""
+    text = "agents-office"
+    try:
+        from agents_office import usage
+        try:
+            payload = json.loads(sys.stdin.read() or "null")
+        except (ValueError, OSError):
+            payload = None
+        snap = usage.parse_statusline(payload)
+        if snap is not None:
+            try:
+                usage.save(snap)
+            except OSError:
+                pass
+        text = usage.statusline_text(payload, snap)
+    except Exception:  # statusline không được làm hỏng phiên claude
+        pass
+    try:
+        print(text, flush=True)
+    except OSError:
+        pass
+    return 0
 
 
 def cmd_mcp(args) -> int:
@@ -423,6 +448,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("hook", help="(Claude Code gọi) đọc JSON hook từ stdin, ghi trạng thái")
     sp.set_defaults(func=cmd_hook)
+
+    sp = sub.add_parser("statusline", help="(Claude Code gọi) đọc JSON statusLine từ stdin, "
+                        "ghi usage 5h/tuần cho panel, in một dòng trạng thái")
+    sp.set_defaults(func=cmd_statusline)
 
     sp = sub.add_parser("mcp", help="(Claude Code gọi) chạy MCP server office qua stdio")
     sp.set_defaults(func=cmd_mcp)
