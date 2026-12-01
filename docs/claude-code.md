@@ -36,6 +36,11 @@ Không truyền `--ticket` thì `launch` tự tạo một **ticket theo phiên**
 `-p` nếu có), đặt vào stage đầu tiên có role của nhân viên đó, và hook `SessionEnd` tự đóng ticket
 khi thoát phiên. Câu hỏi và quyết định trong phiên được gắn vào ticket đó.
 
+Có `--ticket` thì cuối system prompt có thêm phần `# Ticket …`: tiêu đề, mô tả giám đốc ghi lúc
+giao việc, các quyết định đã chốt và bàn giao (`report_done`/`report_qc`) của các bước trước.
+Phần này đặt sau `OFFICE.md` và prompt theo role nên không làm hỏng tiền tố dùng chung cho cache.
+Muốn agent tự chạy hết workflow mà không cần mở từng phiên: xem [dispatch.md](dispatch.md).
+
 ## Đội hình
 
 Đội hình được tìm theo thứ tự: `--roster PATH`, biến `AGENTS_OFFICE_ROSTER`, `.office/roster.toml`,

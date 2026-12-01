@@ -63,12 +63,27 @@ class Ticket:
     questions: list[Question] = field(default_factory=list)
     handled_topics: set[tuple[str, str]] = field(default_factory=set)  # (role, topic)
     stage_asks: int = 0  # số câu đã hỏi trong stage hiện tại
+    description: str = ""  # mô tả yêu cầu của giám đốc
+    auto: bool = False  # True: bộ điều phối tự giao việc qua các stage
+    handoffs: list[Handoff] = field(default_factory=list)  # kết quả từng bước, bàn giao bước sau
+    last_qc: str | None = None  # PASS/FAIL gần nhất trong stage hiện tại
+    stage_runs: dict[str, int] = field(default_factory=dict)  # stage → số lần đã bắt đầu
 
     def open_questions(self) -> list[Question]:
         return [q for q in self.questions if q.answer is None]
 
     def decisions(self) -> list[Question]:
         return [q for q in self.questions if q.answer is not None]
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """Một agent báo xong phần việc: tóm tắt để bước sau đọc."""
+
+    stage: str
+    agent_id: str
+    summary: str
+    kind: str = "done"  # done | qc_pass | qc_fail | returned
 
 
 @dataclass(frozen=True)

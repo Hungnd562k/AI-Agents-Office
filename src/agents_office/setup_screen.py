@@ -166,7 +166,28 @@ class SetupScreen(Screen[SetupResult | None]):
                         Input(a.database, placeholder="SQL Server 2019 (dev)", id="database"),
                         "Agent chỉ đọc; thay đổi dữ liệu phải viết migration và hỏi giám đốc")
 
-            yield Static("6. Kết quả", classes="q-section")
+            yield Static("6. Agent chạy nền (bộ điều phối)", classes="q-section")
+            with Horizontal(classes="q-switch"):
+                yield Switch(value=a.auto_dispatch, id="auto")
+                yield Label("Việc mới mặc định để agent rảnh tự nhận và chạy hết các bước")
+            with Horizontal(classes="q-row"):
+                yield field("Quyền của agent chạy nền", Select(
+                    [("acceptEdits: sửa file + lệnh trong danh sách cho phép", "acceptEdits"),
+                     ("auto: Claude tự phân loại lệnh an toàn", "auto"),
+                     ("bypassPermissions: không chặn gì (chỉ dùng trong sandbox)",
+                      "bypassPermissions")],
+                    value=a.permission_mode, allow_blank=False, id="perm"),
+                    "Không ai bấm duyệt được khi agent chạy nền; lệnh ngoài danh sách bị từ chối")
+                yield field("Mỗi ticket làm ở đâu", Select(
+                    [("worktree git riêng (không đụng nhau)", "worktree"),
+                     ("chung thư mục office", "none")],
+                    value=a.isolation, allow_blank=False, id="isolation"))
+            yield field("Quyền thêm (mỗi dòng một mục)",
+                        TextArea(a.extra_tools, id="extra-tools"),
+                        "Đã tự cho phép: đọc/sửa file, git, lệnh build/test, MCP code/docs/Jira. "
+                        "Thêm vd: Bash(make:*), Bash(docker compose:*)")
+
+            yield Static("7. Kết quả", classes="q-section")
             yield field("Ghi prompt chung của office vào", Select(
                 [(".office/OFFICE.md (launch tự nạp, không đụng repo)", "office"),
                  ("CLAUDE.md của repo (section riêng, cần commit để worktree có)", "claude_md")],
@@ -248,7 +269,10 @@ class SetupScreen(Screen[SetupResult | None]):
             branch_prefix=self._val("prefix").strip() or "agent/",
             docs=self._val("docs").strip(), database=self._val("database").strip(),
             dev_count=int(self._val("devs")), prompt_target=self._val("target"),
-            overwrite_roster=self.query_one("#overwrite", Switch).value)
+            overwrite_roster=self.query_one("#overwrite", Switch).value,
+            auto_dispatch=self.query_one("#auto", Switch).value,
+            permission_mode=self._val("perm"), isolation=self._val("isolation"),
+            extra_tools=self._val("extra-tools").strip())
 
     # --------------------------------------------------------------- actions
     @on(Button.Pressed, "#cancel")
@@ -316,7 +340,10 @@ class SetupResultScreen(ModalScreen[None]):
         for note in r.notes:
             t.append(f"\n⚠ {note}", style="#d7d700")
         first = r.roster.people[0][0]
-        t.append("\n\nMở phiên agent: ", style="bold")
+        t.append("\n\nGiao việc: ", style="bold")
+        t.append("vào phòng, bấm n", style="#3fbf3f")
+        t.append(" (agent rảnh tự nhận và chạy hết workflow)", style="grey62")
+        t.append("\nHoặc tự mở phiên một agent: ", style="bold")
         t.append(f"agents-office launch {first} --office {r.entry.key}", style="#3fbf3f")
         with Vertical(id="result-box"):
             yield Static(t)

@@ -22,6 +22,7 @@ from textual.widgets import DataTable, Footer, Header, Static
 
 from agents_office.app import OfficeScreen
 from agents_office.building import Building, BuildingError, OfficeEntry, load_building
+from agents_office.dispatch import Dispatcher, DispatchThread
 from agents_office.models import Question, Status
 from agents_office.roster import RosterError
 from agents_office.simulator import SimulatedOffice
@@ -43,6 +44,9 @@ class Floor:
     office: OfficeSource | None = None
     error: str | None = None
     backlog: deque[str] = field(default_factory=lambda: deque(maxlen=BACKLOG))
+    dispatch: DispatchThread | None = None   # bộ điều phối chạy trong TUI này
+    dispatch_note: str = ""                  # "" | tự điều phối | ở tiến trình khác
+    auto_default: bool = False               # ticket mới mặc định tự điều phối
 
     @property
     def label(self) -> str:
@@ -63,6 +67,29 @@ def open_floor(number: int, entry: OfficeEntry) -> Floor:
     floor.backlog.extend(floor.office.tick())   # log replay: để dành cho lúc vào phòng
     floor.office.drain_new_questions()          # câu hỏi cũ đã hiện ở hộp thư, không báo lại
     return floor
+
+
+def start_dispatch(floor: Floor, on_message=None) -> None:
+    """Chạy bộ điều phối của tầng trong một thread; office khác đã giữ khóa thì thôi."""
+    e = floor.entry
+    if floor.office is None or e is None:
+        return
+    d = Dispatcher(e.path, e.key, e.events_path, floor.office.roster)
+    floor.auto_default = d.config.auto
+    if not d.acquire():
+        floor.dispatch_note = "điều phối ở tiến trình khác"
+        return
+    floor.dispatch = DispatchThread(d, on_message=on_message)
+    floor.dispatch.start()
+    floor.dispatch_note = "⚙ tự điều phối"
+
+
+def stop_dispatch(floors) -> None:
+    for f in floors:
+        if f.dispatch:
+            f.dispatch.stop()
+            f.dispatch.join(timeout=5)
+            f.dispatch = None
 
 
 def demo_floor() -> Floor:
@@ -110,6 +137,8 @@ def floor_subtitle(floor: Floor) -> str:
         return "[#e04848]không mở được[/]"
     s = floor_stats(floor.office)
     parts = [f"{s['active'] + s['waiting']} ticket mở"]
+    if floor.dispatch_note:
+        parts.append(f"[#5fafff]{floor.dispatch_note}[/]")
     if s["blocked"]:
         parts.append(f"[#e04848]{s['blocked']} bị chặn[/]")
     if s["questions"]:
@@ -261,7 +290,8 @@ class Lobby(Static):
         for status in (Status.WORKING, Status.ASKING, Status.WAITING, Status.BLOCKED, Status.IDLE):
             t.append("▣", style=status.color)
             t.append(f" {status.label}  ", style="grey62")
-        t.append("\n↑↓ chọn tầng · Enter vào phòng · ? trả lời · a thêm văn phòng · e sửa",
+        t.append("\n↑↓ chọn tầng · Enter vào phòng (n giao việc) · ? trả lời · "
+                 "a thêm văn phòng · e sửa",
                  style="grey50")
         if self.empty:
             t.append("\nChưa có office nào. Bấm a để thêm văn phòng (hỏi vài câu rồi "
@@ -281,10 +311,11 @@ class BuildingScreen(Screen):
     ]
 
     def __init__(self, building: Building, demo: bool | None = None,
-                 setup_options: dict | None = None) -> None:
+                 setup_options: dict | None = None, dispatch: bool = True) -> None:
         super().__init__()
         self.building = building
         self.demo = demo
+        self.dispatch = dispatch
         self.setup_options = setup_options or {}  # test: discover_fn, use_claude
         self.floors: list[Floor] = []
         self.selected: Floor | None = None
@@ -315,7 +346,26 @@ class BuildingScreen(Screen):
 
     def on_mount(self) -> None:
         self.set_interval(POLL_SECONDS, self._poll)
+        self._start_dispatch()
         self._setup()
+
+    def on_unmount(self) -> None:
+        stop_dispatch(self.floors)
+
+    def _start_dispatch(self) -> None:
+        if not self.dispatch:
+            return
+        for floor in self.floors:
+            start_dispatch(floor, on_message=lambda line, f=floor: self._on_dispatch_line(f, line))
+
+    def _on_dispatch_line(self, floor: Floor, line: str) -> None:
+        """Gọi từ thread điều phối: chỉ báo lên màn hình khi có chuyện cần giám đốc."""
+        if "BLOCKED" in line or line.startswith("lỗi"):
+            try:
+                self.app.call_from_thread(self.app.notify, line, title=floor.title,
+                                          severity="error", timeout=10)
+            except RuntimeError:
+                pass
 
     def _setup(self) -> None:
         """Lấy tham chiếu widget; gọi lại sau mỗi lần recompose."""
@@ -389,7 +439,8 @@ class BuildingScreen(Screen):
             return
         backlog = list(floor.backlog)
         floor.backlog.clear()
-        screen = OfficeScreen(floor.office, title=floor.title, can_leave=True, backlog=backlog)
+        screen = OfficeScreen(floor.office, title=floor.title, can_leave=True, backlog=backlog,
+                              can_auto=floor.entry is not None, auto_default=floor.auto_default)
         self.app.push_screen(screen, lambda _: self._back_from(floor))
 
     def _back_from(self, floor: Floor) -> None:
@@ -436,7 +487,9 @@ class BuildingScreen(Screen):
             self.app.notify(str(e), severity="error", timeout=8)
             return
         self.selected = None
+        stop_dispatch(self.floors)
         self._load_floors()
+        self._start_dispatch()
         await self.recompose()
         self._setup()
         for view in self.views:
@@ -472,11 +525,11 @@ class BuildingApp(App):
     CSS_PATH = ["office.tcss", "building.tcss"]
 
     def __init__(self, building: Building | None = None, demo: bool | None = None,
-                 setup_options: dict | None = None) -> None:
+                 setup_options: dict | None = None, dispatch: bool = True) -> None:
         super().__init__()
         self.building = building if building is not None else load_building()
         self.building_screen = BuildingScreen(self.building, demo=demo,
-                                              setup_options=setup_options)
+                                              setup_options=setup_options, dispatch=dispatch)
 
     def on_mount(self) -> None:
         self.push_screen(self.building_screen)

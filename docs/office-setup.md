@@ -10,7 +10,8 @@ dưới đây; mục *(tùy chọn)* bỏ qua được. `Ctrl+S` để hình th�
 | 3 | Jira *(tùy chọn)*: URL, project key, email/user, PAT | |
 | 4 | CI/CD *(tùy chọn)*: nền tảng, URL pipeline, các môi trường, prod có cần duyệt, PAT | |
 | 5 | **Đề xuất thêm**: stack, lệnh build/test, nhánh chính, tiền tố nhánh agent, số DEV, link tài liệu nghiệp vụ, database được đọc | Stack và lệnh build/test được dò sẵn từ `pyproject.toml`, `package.json`, `*.csproj`… |
-| 6 | Kết quả: ghi prompt vào `.office/OFFICE.md` hay `CLAUDE.md`; có ghi đè đội hình; có chạy `claude mcp list` | |
+| 6 | Agent chạy nền: việc mới mặc định tự điều phối, chế độ quyền, mỗi ticket một worktree hay dùng chung, quyền thêm | Xem [dispatch.md](dispatch.md) |
+| 7 | Kết quả: ghi prompt vào `.office/OFFICE.md` hay `CLAUDE.md`; có ghi đè đội hình; có chạy `claude mcp list` | |
 
 Ô PAT nhận token, hoặc `$TEN_BIEN` để lấy từ biến môi trường lúc chạy (không lưu token).
 Khi sửa, ô PAT để trống nghĩa là giữ token đã lưu.
@@ -27,7 +28,7 @@ Khi sửa, ô PAT để trống nghĩa là giữ token đã lưu.
 
 | File | Nội dung |
 | --- | --- |
-| `<path>/.office/office.toml` | Mọi endpoint và câu trả lời. Token chỉ là tham chiếu `secret:…`/`env:…` |
+| `<path>/.office/office.toml` | Mọi endpoint và câu trả lời. Token chỉ là tham chiếu `secret:…`/`env:…`. Mục `[dispatch]` có danh sách quyền cho agent chạy nền, sinh từ công cụ dò được |
 | `~/.config/agents-office/secrets.toml` | Token, quyền `600`, nằm ngoài repo |
 | `<path>/.office/roster.toml` | Workflow: role, nhân sự, stage. Stage Phân tích / Release / Jira chỉ có khi cần |
 | `<path>/.office/OFFICE.md` | Prompt chung: dự án, repo, Jira, CI/CD, workflow, nhiệm vụ từng vai trò kèm công cụ phù hợp, công cụ còn thiếu, quy tắc bảo mật |

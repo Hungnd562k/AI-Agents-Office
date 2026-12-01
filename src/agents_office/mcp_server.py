@@ -14,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from agents_office import events
-from agents_office.hooks import ENV_AGENT, ENV_TICKET
+from agents_office.hooks import ENV_AGENT, ENV_STAGE, ENV_TICKET
 
 POLL_SECONDS = 0.5
 
@@ -32,6 +32,11 @@ def _ctx() -> tuple[Path, str, str]:
         raise ToolError(f"thiếu biến môi trường {ENV_AGENT}/{ENV_TICKET}; "
                            "hãy mở phiên bằng `agents-office launch`")
     return events.default_path(), agent, ticket
+
+
+def _stage() -> dict[str, str]:
+    stage = os.environ.get(ENV_STAGE)
+    return {"stage": stage} if stage else {}
 
 
 async def _wait(path: Path, qid: str, timeout: float | None) -> str | None:
@@ -106,22 +111,26 @@ def build_server() -> MCPServer:
     def report_done(summary: str) -> str:
         """Báo đã xong phần việc của mình, kèm tóm tắt (commit SHA, kết quả test…)."""
         path, agent, ticket = _ctx()
-        events.append_event(path, "log", by=agent, agent=agent,
-                            message=f"{ticket}: {summary}")
+        events.append_event(path, "handoff", by=agent, ticket=ticket, agent=agent,
+                            summary=summary, **_stage())
         events.append_event(path, "agent_status", by=agent, agent=agent, status="done",
                             task="Xong", ticket=ticket)
         return "ok"
 
     @server.tool()
     def report_qc(result: str, evidence: str) -> str:
-        """QC báo kết quả: result là PASS hoặc FAIL; evidence là bằng chứng ngắn gọn."""
+        """Kết luận QC/review: result là PASS hoặc FAIL; evidence là bằng chứng ngắn gọn.
+
+        FAIL: ticket quay lại bước code, evidence được chuyển cho DEV để sửa, nên ghi rõ
+        lỗi gì, ở đâu (file:line), cách tái hiện."""
         path, agent, ticket = _ctx()
         result = result.strip().upper()
         if result not in ("PASS", "FAIL"):
             return "result phải là PASS hoặc FAIL."
         events.append_event(path, "qc_result", by=agent, ticket=ticket, result=result)
-        events.append_event(path, "log", by=agent, agent=agent,
-                            message=f"{ticket} QC {result}: {evidence}")
+        events.append_event(path, "handoff", by=agent, ticket=ticket, agent=agent,
+                            summary=f"QC {result}: {evidence}", kind=f"qc_{result.lower()}",
+                            **_stage())
         return "ok"
 
     return server

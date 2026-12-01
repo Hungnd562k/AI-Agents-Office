@@ -117,7 +117,7 @@
     padding-left: 1;
 }
 
-#project, #docs {
+#project, #docs, #extra-tools {
     height: 5;
 }
 

@@ -20,7 +20,7 @@ from typing import Any
 
 from rich.markup import escape
 
-from agents_office.models import Agent, Question, QuestionTemplate, Status, Ticket
+from agents_office.models import Agent, Handoff, Question, QuestionTemplate, Status, Ticket
 from agents_office.roster import Roster, resolve_roster
 
 VERSION = 1
@@ -42,6 +42,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "decision_reused": ("ticket", "agent", "question"),
     "qc_result": ("ticket", "result"),
     "ticket_blocked": ("ticket",),
+    "ticket_returned": ("ticket", "stage"),
+    "handoff": ("ticket", "agent", "summary"),
     "ticket_done": ("ticket",),
     "log": ("message",),
 }
@@ -235,12 +237,23 @@ class EventLogOffice:
         append_event(self.path, "question_answered", by="director", question=qid, answer=text)
         return self._flush_now()
 
-    def new_ticket(self, title: str | None = None) -> Ticket:
+    def new_ticket(self, title: str | None = None, description: str = "",
+                   auto: bool = False, scope: tuple[str, ...] = ("be",)) -> Ticket:
         key = new_id("DIR")
+        extra: dict[str, Any] = {"description": description} if description else {}
+        if auto:
+            extra["auto"] = True
         append_event(self.path, "ticket_created", by="director", ticket=key,
-                     title=title or "Ticket mới", scope=["be"])
+                     title=title or "Ticket mới", scope=list(scope), **extra)
         self._flush_now()  # dòng "mới: …" của chính event này do app tự log
         return self._tickets[key]
+
+    def retry(self, key: str, reason: str = "giám đốc cho chạy lại") -> str:
+        """Ticket BLOCKED → chờ lại ở stage hiện tại (bộ điều phối sẽ giao tiếp)."""
+        t = self._tickets[key]
+        append_event(self.path, "ticket_returned", by="director", ticket=key,
+                     stage=self.roster.stages[t.stage].key, reason=reason)
+        return self._flush_now()
 
     # ------------------------------------------------------------- nội bộ
     def _flush_now(self) -> str:
@@ -308,7 +321,8 @@ class EventLogOffice:
         if key in self._tickets:
             raise _Skip(f"ticket {key} đã tồn tại")
         scope = tuple(e.get("scope") or ("be",))
-        t = Ticket(key=key, title=str(e["title"]), scope=scope, state="waiting")
+        t = Ticket(key=key, title=str(e["title"]), scope=scope, state="waiting",
+                   description=str(e.get("description") or ""), auto=bool(e.get("auto")))
         self._tickets[key] = t
         self.tickets.append(t)
         return f"[b]{escape(key)}[/] mới: {escape(t.title)}"
@@ -328,7 +342,9 @@ class EventLogOffice:
             if a and a.ticket == t.key and a not in assignees:
                 a.status, a.task, a.ticket = Status.IDLE, None, None
         t.stage = index
-        t.state, t.progress, t.stage_asks = "active", 0, 0
+        t.state, t.progress, t.stage_asks, t.last_qc = "active", 0, 0, None
+        key = self.roster.stages[index].key
+        t.stage_runs[key] = t.stage_runs.get(key, 0) + 1
         t.need = int(e.get("need") or t.need)
         t.assignees = [a.id for a in assignees]
         stage = self.roster.stages[t.stage]
@@ -436,6 +452,8 @@ class EventLogOffice:
     def _on_qc_result(self, e: dict[str, Any]) -> str:
         t = self._get_ticket(e)
         result = str(e["result"]).upper()
+        if result in ("PASS", "FAIL"):
+            t.last_qc = result
         if result == "FAIL":
             t.qc_fails += 1
             return f"[b]{escape(t.key)}[/] QC [red]FAIL[/] (vòng {t.qc_fails})"
@@ -452,6 +470,25 @@ class EventLogOffice:
         t.state = "done"
         reason = f": {escape(str(e['reason']))}" if e.get("reason") else ""
         return f"[b green]{escape(t.key)}[/] hoàn tất ✓{reason}{warn}"
+
+    def _on_handoff(self, e: dict[str, Any]) -> str:
+        t = self._get_ticket(e)
+        a = self._get_agent(e["agent"])
+        stage = str(e.get("stage") or self.roster.stages[t.stage].key)
+        t.handoffs.append(Handoff(stage, a.id, str(e["summary"]), str(e.get("kind") or "done")))
+        return f"{self._name(a)}: {escape(t.key)}: {escape(str(e['summary']))}"
+
+    def _on_ticket_returned(self, e: dict[str, Any]) -> str:
+        """Quay ticket về một stage trước (QC/review FAIL → sửa lại)."""
+        t = self._get_ticket(e)
+        index = self.roster.stage_index(e["stage"])
+        if index is None:
+            raise _Skip(f"stage không hợp lệ {e['stage']}")
+        self._release(t, Status.DONE)
+        t.stage, t.state, t.progress = index, "waiting", 0
+        reason = f": {escape(str(e['reason']))}" if e.get("reason") else ""
+        return (f"[b]{escape(t.key)}[/] [#ffaf00]quay lại[/] "
+                f"[i]{self.roster.stages[index].label}[/]{reason}")
 
     def _on_ticket_blocked(self, e: dict[str, Any]) -> str:
         t = self._get_ticket(e)

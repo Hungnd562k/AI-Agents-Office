@@ -11,6 +11,10 @@
   agents-office launch a4 [--office KEY] [--ticket T] [-p PROMPT] [-- claude args]
                                         # mở phiên Claude Code dưới danh nghĩa nhân viên a4
                                         # (không --ticket: tự tạo ticket theo phiên)
+  agents-office ticket "tiêu đề" [-d MÔ TẢ] [--auto] [--office KEY]
+                                        # giao việc không qua UI (--auto: tự điều phối)
+  agents-office dispatch [--office KEY] [--once]
+                                        # chạy bộ điều phối không cần TUI (mặc định: mọi office)
   agents-office roster [--init]         # xem đội hình / tạo .office/roster.toml mẫu
   agents-office hook | mcp              # Claude Code tự gọi (do launch cấu hình)
 
@@ -170,6 +174,68 @@ def cmd_launch(args) -> int:
     return 0  # không tới đây: execute thay tiến trình
 
 
+def _office_target(args):
+    """(events_path, roster, entry|None) theo --office hoặc --events/--roster."""
+    if getattr(args, "office", None):
+        entry = load_building(args.building).get(args.office)
+        return (Path(args.events) if args.events else entry.events_path), entry.load_roster(), entry
+    return _path(args), resolve_roster(getattr(args, "roster", None)), None
+
+
+def cmd_ticket(args) -> int:
+    try:
+        path, roster, _ = _office_target(args)
+    except (BuildingError, RosterError) as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    office = events.EventLogOffice(path, roster=roster)
+    t = office.new_ticket(args.title, description=args.description or "", auto=args.auto,
+                          scope=tuple(args.scope or ["be"]))
+    print(t.key)
+    return 0
+
+
+def cmd_dispatch(args) -> int:
+    import time
+
+    from agents_office.dispatch import Dispatcher
+    try:
+        building = load_building(args.building)
+        entries = [building.get(args.office)] if args.office else building.offices
+    except BuildingError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    dispatchers = []
+    for e in entries:
+        try:
+            d = Dispatcher(e.path, e.key, e.events_path, e.load_roster())
+        except (RosterError, OSError) as err:
+            print(f"{e.key}: bỏ qua ({err})", file=sys.stderr)
+            continue
+        if not d.acquire():
+            print(f"{e.key}: đã có bộ điều phối khác (TUI tòa nhà?), bỏ qua", file=sys.stderr)
+            continue
+        dispatchers.append(d)
+    if not dispatchers:
+        print("không có office nào để điều phối", file=sys.stderr)
+        return 1
+    print("điều phối: " + ", ".join(d.key for d in dispatchers) + " (Ctrl+C để dừng)",
+          file=sys.stderr)
+    try:
+        while True:
+            for d in dispatchers:
+                for line in d.step():
+                    print(f"[{d.key}] {line}", flush=True)
+            if args.once:
+                return 0
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        for d in dispatchers:
+            d.release()
+
+
 def cmd_building(args) -> int:
     try:
         b = load_building(args.building)
@@ -312,6 +378,25 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true", help="chỉ in lệnh sẽ chạy")
     sp.set_defaults(func=cmd_launch)
 
+    sp = sub.add_parser("ticket", help="giao việc (tạo ticket) không qua UI")
+    common(sp)
+    sp.add_argument("title")
+    sp.add_argument("-d", "--description", help="mô tả yêu cầu")
+    sp.add_argument("--auto", action="store_true", help="để bộ điều phối tự chạy ticket")
+    sp.add_argument("--scope", action="append", choices=["be", "fe"],
+                    help="phạm vi (workflow chia BE/FE)")
+    sp.add_argument("--office", metavar="KEY", help="office trong tòa nhà")
+    sp.add_argument("--building", metavar="TOML", help="file tòa nhà")
+    sp.add_argument("--roster", metavar="TOML", help="file đội hình")
+    sp.set_defaults(func=cmd_ticket)
+
+    sp = sub.add_parser("dispatch", help="chạy bộ điều phối không cần TUI")
+    sp.add_argument("--office", metavar="KEY", help="chỉ office này (mặc định: mọi office)")
+    sp.add_argument("--building", metavar="TOML", help="file tòa nhà")
+    sp.add_argument("--once", action="store_true", help="chạy một nhịp rồi thoát")
+    sp.add_argument("--interval", type=float, default=2.0, help="giây giữa hai nhịp")
+    sp.set_defaults(func=cmd_dispatch)
+
     sp = sub.add_parser("building", help="quản lý các office (tầng) trong tòa nhà")
     sp.add_argument("--building", metavar="TOML", help="file tòa nhà")
     bsub = sp.add_subparsers(dest="action")
@@ -346,6 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["run-agent"]:  # nội bộ: bộ điều phối bọc phiên claude để lấy mã thoát
+        from agents_office.dispatch import run_agent
+        return run_agent(argv[1:])
     claude_args: list[str] = []
     if argv[:1] == ["launch"] and "--" in argv:  # phần sau -- chuyển nguyên cho claude
         i = argv.index("--")

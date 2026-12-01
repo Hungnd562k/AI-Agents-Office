@@ -9,10 +9,10 @@ from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Vertical
+from textual.containers import Container, Horizontal, Vertical
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Checkbox, Input, Label, OptionList, Static, Switch, TextArea
 from textual.widgets.option_list import Option
 
 from agents_office.models import Agent, Question, Stage, Status, Ticket
@@ -180,7 +180,11 @@ def render_ticket(ticket: Ticket, name_of, stages: Sequence[Stage]) -> Text:
     t = Text()
     t.append(f"{ticket.key}  ", style="bold")
     t.append_text(badge("+".join(s.upper() for s in ticket.scope), "#a8a8a8"))
+    if ticket.auto:
+        t.append(" ⚙ tự điều phối", style="#5fafff")
     t.append(f"\n{ticket.title}", style="grey85")
+    if ticket.description:
+        t.append(f"\n{ticket.description.strip()}", style="grey62")
     stage = "—" if ticket.state == "done" else stages[ticket.stage].label
     t.append(f"\n\nStage:     {stage} · {ticket.state}")
     t.append(f"\nQC fail:   {ticket.qc_fails}")
@@ -206,6 +210,14 @@ def render_ticket(ticket: Ticket, name_of, stages: Sequence[Stage]) -> Text:
         t.append(f"{name_of(q.agent_id)} · {q.tpl.location} · {q.answered_at}", style="grey62")
         t.append(f"\n   {q.tpl.issue}", style="grey70")
         t.append(f"\n   → {q.answer}", style="bold #3fbf3f")
+
+    if ticket.handoffs:
+        labels = {s.key: s.label for s in stages}
+        t.append(f"\n\n📦 Bàn giao ({len(ticket.handoffs)})", style="bold #5fafff")
+        for h in ticket.handoffs:
+            color = {"qc_fail": "#e04848", "qc_pass": "#3fbf3f"}.get(h.kind, "grey62")
+            t.append(f"\n {labels.get(h.stage, h.stage)} · {name_of(h.agent_id)}", style=color)
+            t.append(f"\n   {h.summary}", style="grey85")
     return t
 
 
@@ -273,3 +285,56 @@ class QuestionScreen(ModalScreen[str | None]):
         event.stop()
         if event.value.strip():
             self.dismiss(event.value.strip())
+
+
+# ------------------------------------------------------------- giao việc mới
+class NewTicketScreen(ModalScreen[dict | None]):
+    """Giám đốc giao việc: tiêu đề, mô tả, phạm vi, có để bộ điều phối tự chạy không."""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Hủy"),
+                Binding("ctrl+s", "submit", "Giao việc", priority=True)]
+
+    def __init__(self, *, scopes: Sequence[str] = (), auto: bool = False,
+                 can_auto: bool = False) -> None:
+        super().__init__()
+        self.scopes = list(scopes)  # rỗng: workflow không chia BE/FE
+        self.auto = auto
+        self.can_auto = can_auto
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="tbox"):
+            yield Input(placeholder="Tiêu đề (bắt buộc)", id="t-title")
+            yield TextArea(id="t-desc")
+            if self.scopes:
+                with Horizontal(id="t-scope"):
+                    yield Label("Phạm vi:")
+                    for i, sc in enumerate(self.scopes):
+                        yield Checkbox(sc.upper(), value=i == 0, id=f"t-scope-{sc}")
+            if self.can_auto:
+                with Horizontal(id="t-auto-row"):
+                    yield Switch(value=self.auto, id="t-auto")
+                    yield Label("Tự điều phối: agent rảnh tự nhận, chạy lần lượt các bước")
+            yield Static("Enter ở tiêu đề hoặc Ctrl+S: giao việc · Esc: hủy", id="t-hint")
+
+    def on_mount(self) -> None:
+        box = self.query_one("#tbox")
+        box.border_title = "Giao việc mới"
+        desc = self.query_one("#t-desc", TextArea)
+        desc.border_title = "Mô tả yêu cầu (chi tiết, acceptance criteria, link…)"
+        self.query_one("#t-title", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.action_submit()
+
+    def action_submit(self) -> None:
+        title = self.query_one("#t-title", Input).value.strip()
+        if not title:
+            self.app.bell()
+            self.query_one("#t-title", Input).focus()
+            return
+        scope = tuple(sc for sc in self.scopes
+                      if self.query_one(f"#t-scope-{sc}", Checkbox).value) or tuple(self.scopes[:1])
+        auto = self.can_auto and self.query_one("#t-auto", Switch).value
+        self.dismiss({"title": title, "description": self.query_one("#t-desc", TextArea).text.strip(),
+                      "scope": scope or ("be",), "auto": auto})

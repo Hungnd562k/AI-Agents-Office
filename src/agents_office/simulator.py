@@ -56,13 +56,14 @@ class SimulatedOffice:
         out, self._new_questions = self._new_questions, []
         return out
 
-    def new_ticket(self, title: str | None = None) -> Ticket:
+    def new_ticket(self, title: str | None = None, description: str = "",
+                   auto: bool = False, scope: tuple[str, ...] | None = None) -> Ticket:
         if title is None:
             title, scope = self._samples[len(self.tickets) % len(self._samples)]
         else:
-            scope = self.rng.choice([("be",), ("fe",), ("be", "fe")])
+            scope = scope or self.rng.choice([("be",), ("fe",), ("be", "fe")])
         t = Ticket(key=f"HDBCD-{next(self._ids)}", title=title, scope=scope,
-                   need=self.rng.randint(2, 4), state="waiting")
+                   need=self.rng.randint(2, 4), state="waiting", description=description)
         self.tickets.append(t)
         return t
 

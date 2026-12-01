@@ -35,6 +35,8 @@ CLAUDE_MD_BEGIN = "<!-- agents-office:begin -->"
 CLAUDE_MD_END = "<!-- agents-office:end -->"
 CICD_KINDS = ("GitLab CI", "GitHub Actions", "Jenkins", "Azure DevOps", "Khác")
 PROMPT_TARGETS = ("office", "claude_md")
+PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions")
+ISOLATIONS = ("worktree", "none")
 ROSTER_HEADER = "# Sinh bởi agents-office từ câu trả lời thiết lập office."
 
 
@@ -85,6 +87,10 @@ class OfficeAnswers:
     dev_count: int = 2
     prompt_target: str = "office"
     overwrite_roster: bool = False
+    auto_dispatch: bool = True          # ticket mới mặc định để bộ điều phối tự chạy
+    permission_mode: str = "acceptEdits"  # quyền của agent chạy nền (không ai bấm duyệt)
+    isolation: str = "worktree"         # mỗi ticket một worktree riêng
+    extra_tools: str = ""               # quyền thêm, mỗi dòng một mục (vd Bash(make:*))
 
     def __post_init__(self) -> None:
         self.path = Path(self.path).expanduser().resolve()
@@ -107,6 +113,10 @@ class OfficeAnswers:
         for r in self.repos:
             if r.url and not looks_like_repo(r.url):
                 errors.append(f"URI repo không hợp lệ: {r.url}")
+        if self.permission_mode not in PERMISSION_MODES:
+            errors.append(f"Chế độ quyền phải là {' / '.join(PERMISSION_MODES)}")
+        if self.isolation not in ISOLATIONS:
+            errors.append(f"Cách cô lập phải là {' / '.join(ISOLATIONS)}")
         if not 1 <= self.dev_count <= 4:
             errors.append("Số DEV từ 1 đến 4")
         return errors
@@ -263,7 +273,11 @@ def token_env_names(answers: OfficeAnswers) -> dict[str, str]:
     return names
 
 
-def dump_config(a: OfficeAnswers) -> str:
+def extra_tool_list(a: OfficeAnswers) -> list[str]:
+    return [x.strip() for x in re.split(r"[\n,]", a.extra_tools) if x.strip()]
+
+
+def dump_config(a: OfficeAnswers, allowed_tools: list[str] | None = None) -> str:
     t = _toml
     lines = ["# Sinh bởi agents-office (phím a ở tòa nhà). Token không nằm ở đây, chỉ có tham chiếu.",
              "", "[office]", f"key = {t(a.key)}", f"name = {t(a.name)}",
@@ -285,6 +299,13 @@ def dump_config(a: OfficeAnswers) -> str:
                   f"environments = {t(c.environments)}",
                   f"prod_needs_approval = {str(c.prod_needs_approval).lower()}",
                   f"token = {t(c.token_ref)}"]
+    arr = lambda xs: "[" + ", ".join(t(x) for x in xs) + "]"  # noqa: E731
+    lines += ["", "# Bộ điều phối: agent rảnh tự nhận ticket, chạy nền bằng `claude -p`.",
+              "[dispatch]", f"auto = {str(a.auto_dispatch).lower()}",
+              f"permission_mode = {t(a.permission_mode)}", f"isolation = {t(a.isolation)}",
+              f"extra_tools = {arr(extra_tool_list(a))}",
+              "# Sinh từ công cụ dò được; sửa extra_tools thay vì sửa dòng này.",
+              f"allowed_tools = {arr(allowed_tools or [])}"]
     return "\n".join(lines) + "\n"
 
 
@@ -298,6 +319,7 @@ def load_config(path: Path) -> OfficeAnswers | None:
     o = d.get("office", {})
     jira = d.get("jira")
     cicd = d.get("cicd")
+    dp = d.get("dispatch", {})
     return OfficeAnswers(
         path=Path(o.get("path") or path), name=o.get("name", ""), project=o.get("project", ""),
         key=o.get("key", ""),
@@ -311,7 +333,11 @@ def load_config(path: Path) -> OfficeAnswers | None:
         stack=o.get("stack", ""), build_cmd=o.get("build", ""), test_cmd=o.get("test", ""),
         main_branch=o.get("main_branch", "main"), branch_prefix=o.get("branch_prefix", "agent/"),
         docs=o.get("docs", ""), database=o.get("database", ""),
-        dev_count=int(o.get("dev_count", 2)), prompt_target=o.get("prompt_target", "office"))
+        dev_count=int(o.get("dev_count", 2)), prompt_target=o.get("prompt_target", "office"),
+        auto_dispatch=bool(dp.get("auto", True)),
+        permission_mode=dp.get("permission_mode", "acceptEdits"),
+        isolation=dp.get("isolation", "worktree"),
+        extra_tools="\n".join(dp.get("extra_tools", [])))
 
 
 def launch_env(office_dir: Path, environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -401,6 +427,49 @@ def gaps(a: OfficeAnswers, d: Discovery) -> list[str]:
     return out
 
 
+SAFE_SHELL = ("git", "ls", "cat", "head", "tail", "wc", "find", "grep", "rg", "diff", "jq",
+              "mkdir", "cd", "pwd", "echo", "sort", "uniq")
+MCP_CATEGORIES = ("code_index", "docs", "github", "gitlab", "review")
+
+
+def mcp_tool_prefix(name: str) -> str:
+    """Tên MCP server → tiền tố tool của Claude Code ("claude.ai Atlassian" → mcp__claude_ai_Atlassian)."""
+    return "mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def command_heads(cmd: str) -> list[str]:
+    """Lệnh đầu của từng đoạn: "(cd api && dotnet test) ; npm test" → [cd, dotnet, npm]."""
+    heads = []
+    for part in re.split(r"&&|\|\||[;|()]", cmd):
+        words = part.split()
+        if words and re.fullmatch(r"[\w.+-]+", words[0]):
+            heads.append(words[0])
+    return heads
+
+
+def default_allowed_tools(a: OfficeAnswers, d: Discovery) -> list[str]:
+    """Quyền cho agent chạy nền (`claude -p` không hỏi duyệt được ai).
+
+    Đủ để đọc/sửa code trong worktree, build, test, commit và gọi MCP của dự án; không gồm
+    deploy (docker/kubectl), trình duyệt hay Google Drive. Thêm bằng extra_tools."""
+    shell = list(SAFE_SHELL)
+    for cmd in (a.build_cmd, a.test_cmd):
+        shell += command_heads(cmd)
+    clis = d.cli_names()
+    hosts = " ".join(r.url.lower() for r in a.repos) + (a.cicd.kind.lower() if a.cicd else "")
+    shell += [c for c, host in (("glab", "gitlab"), ("gh", "github")) if c in clis and host in hosts]
+    if a.database:
+        shell += [t.name for t in db_tools(a, d) if t.kind == "cli"]
+    tools = ["Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit", "TodoWrite", "Skill"]
+    tools += [f"Bash({c}:*)" for c in dict.fromkeys(shell)]
+    cats = list(MCP_CATEGORIES) + (["issue"] if a.jira else []) + (["db"] if a.database else [])
+    for t in d.mcp:
+        if t.status in ("connected", "configured") and set(t.categories) & set(cats) \
+                and "google" not in t.name.lower():
+            tools.append(mcp_tool_prefix(t.name))
+    return list(dict.fromkeys([*tools, *extra_tool_list(a)]))
+
+
 def needs_analysis(a: OfficeAnswers, d: Discovery) -> bool:
     return bool(a.jira or len(a.repos) > 1 or a.database or d.has("code_index"))
 
@@ -412,7 +481,7 @@ def build_workflow(a: OfficeAnswers, d: Discovery) -> Roster:
     browser = d.by_category("browser")
     build = a.build_cmd or "lệnh build của project"
     test = a.test_cmd or "test suite của project"
-    branch = f"{a.branch_prefix}<agent>/<ticket>"
+    branch = f"{a.branch_prefix}<ticket>"
 
     lead = ["Làm rõ yêu cầu, chia việc thành bước nhỏ có thể kiểm chứng",
             "Chốt contract/interface trước khi giao code",
@@ -427,7 +496,8 @@ def build_workflow(a: OfficeAnswers, d: Discovery) -> Roster:
         analyst.append("Đối chiếu tài liệu nghiệp vụ" + (f": {tool_names(docs, 3)}" if docs else ""))
     if a.database:
         analyst.append(f"Truy vấn {a.database} CHỈ ĐỌC" + (f" ({tool_names(db, 3)})" if db else ""))
-    dev = [f"Sửa code trong worktree riêng, nhánh {branch}; thay đổi nhỏ và tập trung",
+    dev = [f"Sửa code trong thư mục hiện tại (worktree riêng của ticket, nhánh {branch}); "
+           "commit lên nhánh đó, thay đổi nhỏ và tập trung",
            f"Build: `{build}`; test: `{test}` phải xanh trước khi báo xong",
            "Code nhập nhằng so với spec thì ask_director, không đoán"]
     reviewer = ["Đọc diff tìm bug, case biên, chỗ thiếu test; ghi nhận xét kèm file:line",
@@ -664,7 +734,7 @@ def apply_setup(a: OfficeAnswers, d: Discovery, building_path: Path | None = Non
         files.append(("Token (quyền 600)", save_secrets(store)))
 
     config = office_dir / CONFIG_NAME
-    config.write_text(dump_config(a), encoding="utf-8")
+    config.write_text(dump_config(a, default_allowed_tools(a, d)), encoding="utf-8")
     files.append(("Cấu hình endpoint", config))
 
     roster = build_workflow(a, d)

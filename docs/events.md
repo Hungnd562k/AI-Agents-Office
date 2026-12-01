@@ -28,7 +28,7 @@ Agent id và stage lấy theo đội hình đang dùng (`agents-office roster` �
 
 | `type` | Field bắt buộc | Field tùy chọn | Tác dụng |
 | --- | --- | --- | --- |
-| `ticket_created` | `ticket`, `title` | `scope` (`["be"]`, `["fe"]`, `["be","fe"]`) | Ticket mới, trạng thái chờ |
+| `ticket_created` | `ticket`, `title` | `scope` (`["be"]`, `["fe"]`, `["be","fe"]`), `description`, `auto` | Ticket mới, trạng thái chờ. `auto: true`: bộ điều phối tự chạy ticket |
 | `stage_started` | `ticket`, `stage` | `assignees`, `need` | Ticket vào stage, giao người; người cũ không còn trong danh sách sẽ về rảnh |
 | `stage_progress` | `ticket`, `progress` | `need` | Cập nhật tiến độ |
 | `stage_finished` | `ticket` | | Người làm → Xong. Nếu là stage cuối thì ticket hoàn tất, nếu không thì sang stage kế, chờ giao |
@@ -38,6 +38,8 @@ Agent id và stage lấy theo đội hình đang dùng (`agents-office roster` �
 | `decision_reused` | `ticket`, `agent`, `question` | | Agent dùng lại quyết định đã có, không hỏi lại |
 | `qc_result` | `ticket`, `result` (`PASS`/`FAIL`) | | FAIL tăng số vòng QC✗ |
 | `ticket_blocked` | `ticket` | `reason` | Ticket dừng, người làm → Bị chặn |
+| `ticket_returned` | `ticket`, `stage` | `reason` | Ticket quay về `stage`, chờ giao lại (QC/review FAIL, giám đốc cho chạy lại) |
+| `handoff` | `ticket`, `agent`, `summary` | `stage`, `kind` (`done`/`qc_pass`/`qc_fail`) | Agent bàn giao kết quả; bước sau đọc trong prompt (`report_done`/`report_qc` ghi) |
 | `ticket_done` | `ticket` | `reason` | Đóng ticket ngay (dùng cho ticket theo phiên); cảnh báo nếu còn câu hỏi mở |
 | `log` | `message` | `agent` | Một dòng tự do trong log hoạt động |
 

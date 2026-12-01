@@ -10,12 +10,13 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
+from rich.markup import escape
+from textual.widgets import DataTable, Footer, Header, RichLog, Static
 
 from agents_office.models import Question
 from agents_office.simulator import SimulatedOffice
 from agents_office.source import OfficeSource
-from agents_office.widgets import (Desk, PipelineBar, QuestionScreen, Room,
+from agents_office.widgets import (Desk, NewTicketScreen, PipelineBar, QuestionScreen, Room,
                                    render_agent, render_ticket)
 
 SPEEDS = [3.0, 1.5, 0.8, 0.4]
@@ -36,17 +37,21 @@ class OfficeScreen(Screen):
     BINDINGS = [
         Binding("question_mark", "answer_next", "Trả lời câu hỏi"),
         Binding("space", "toggle_pause", "Tạm dừng/Chạy"),
-        Binding("n", "new_ticket", "Ticket mới"),
+        Binding("n", "new_ticket", "Giao việc"),
+        Binding("r", "retry_ticket", "Chạy lại ticket"),
         Binding("plus,equals_sign", "speed(1)", "Nhanh"),
         Binding("minus", "speed(-1)", "Chậm"),
-        Binding("escape", "close_cmd", "Đóng", show=False),
+        Binding("escape", "leave", "Về tòa nhà", show=False),
         Binding("b", "leave", "Về tòa nhà"),
         Binding("q", "app.quit", "Thoát"),
     ]
 
     def __init__(self, office: OfficeSource, *, title: str = "AI Agents Office",
-                 can_leave: bool = False, backlog: Iterable[str] = ()) -> None:
+                 can_leave: bool = False, backlog: Iterable[str] = (),
+                 can_auto: bool = False, auto_default: bool = False) -> None:
         super().__init__()
+        self.can_auto = can_auto  # office thật: ticket mới có thể để bộ điều phối tự chạy
+        self.auto_default = auto_default
         self.office = office
         self.title = title
         self.can_leave = can_leave
@@ -69,7 +74,6 @@ class OfficeScreen(Screen):
                     yield Static(id="detail-body")
                 yield DataTable(id="tickets", cursor_type="row", zebra_stripes=True)
                 yield RichLog(id="log", markup=True, wrap=True, min_width=20)
-        yield Input(placeholder="Tiêu đề ticket mới… (Enter tạo, Esc hủy)", id="cmd")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -78,7 +82,6 @@ class OfficeScreen(Screen):
         self.detail_body = self.query_one("#detail-body", Static)
         self.table = self.query_one("#tickets", DataTable)
         self.log_view = self.query_one(RichLog)
-        self.cmd = self.query_one("#cmd", Input)
         self.desks = list(self.query(Desk))
 
         self.detail.border_title = "Chi tiết"
@@ -201,13 +204,15 @@ class OfficeScreen(Screen):
             self.focus_target = ("ticket", event.row_key.value)
             self._show_detail()
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        title = event.value.strip()
-        if title:
-            t = self.office.new_ticket(title)
-            self._log(f"[b]{t.key}[/] mới: {title}")
-            self._refresh_all()
-        self.action_close_cmd()
+    def _create_ticket(self, form: dict | None) -> None:
+        if not form:
+            return
+        t = self.office.new_ticket(form["title"], description=form["description"],
+                                   auto=form["auto"], scope=form["scope"])
+        how = " · [#5fafff]⚙ tự điều phối[/]" if t.auto else ""
+        self._log(f"[b]{t.key}[/] mới: {escape(t.title)}{how}")
+        self.focus_target = ("ticket", t.key)
+        self._refresh_all()
 
     # ---------------------------------------------------------------- actions
     def action_toggle_pause(self) -> None:
@@ -219,22 +224,33 @@ class OfficeScreen(Screen):
         self._restart_sim_timer()
 
     def action_new_ticket(self) -> None:
-        self.cmd.add_class("visible")
-        self.cmd.value = ""
-        self.cmd.focus()
-
-    def action_close_cmd(self) -> None:
-        if self.cmd.has_class("visible"):
-            self.cmd.remove_class("visible")
-            self.desks[0].focus()
-        elif self.can_leave:
-            self.action_leave()
+        roles = {r for st in self.office.roster.stages for r in st.roles}
+        scopes = [sc for sc in ("be", "fe") if sc in self.office.roster.roles] \
+            if "@scope" in roles else []
+        self.app.push_screen(NewTicketScreen(scopes=scopes, auto=self.auto_default,
+                                             can_auto=self.can_auto), self._create_ticket)
 
     def action_leave(self) -> None:
         if self.can_leave:
             self.dismiss()
 
+    def _selected_ticket(self):
+        if self.focus_target and self.focus_target[0] == "ticket":
+            return self.office.ticket(self.focus_target[1])
+        return None
+
+    def action_retry_ticket(self) -> None:
+        t = self._selected_ticket()
+        if t is None or t.state != "blocked":
+            self.app.notify("Chọn một ticket đang BLOCKED trong bảng ticket để chạy lại.",
+                            timeout=4)
+            return
+        self._log(self.office.retry(t.key))
+        self._refresh_all()
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "retry_ticket":
+            return hasattr(self.office, "retry")
         if action == "leave":
             return self.can_leave  # False: ẩn khỏi footer khi chạy riêng một office
         return True

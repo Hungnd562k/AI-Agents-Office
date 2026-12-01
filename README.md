@@ -13,6 +13,8 @@ uv run agents-office --demo # vào thẳng một office dữ liệu giả lập
 uv run agents-office --events [PATH]   # vào thẳng office đọc event log, mặc định .office/events.jsonl
 uv run agents-office building add PATH --project "mô tả"   # thêm một office thành tầng mới
 uv run agents-office roster [--init]    # xem đội hình / tạo .office/roster.toml mẫu
+uv run agents-office ticket "tiêu đề" -d "mô tả" --auto --office KEY   # giao việc không qua UI
+uv run agents-office dispatch [--office KEY]   # bộ điều phối không cần TUI
 uv run pytest               # test logic simulator + UI (Textual pilot)
 ```
 
@@ -53,7 +55,8 @@ thì hiện một phòng mẫu chạy giả lập.
 | Enter / click bàn đang giơ tay | Mở câu hỏi của nhân viên đó |
 | Chọn dòng trong bảng Ticket | Xem chi tiết ticket, câu hỏi đang chờ và quyết định đã chốt |
 | Space | Tạm dừng / chạy giả lập |
-| n | Tạo ticket mới (nhập tiêu đề) |
+| n | Giao việc: tiêu đề, mô tả, phạm vi, bật/tắt tự điều phối ([docs/dispatch.md](docs/dispatch.md)) |
+| r | Chạy lại ticket đang BLOCKED (chọn trong bảng Ticket) |
 | + / - | Tăng / giảm tốc độ |
 | q | Thoát |
 
@@ -103,6 +106,8 @@ src/agents_office/
   setup_screen.py  # màn hình hỏi khi thêm/sửa văn phòng (phím a / e)
   office_setup.py  # câu trả lời → office.toml, token (secrets.toml), roster, OFFICE.md
   discovery.py  # dò CLI, MCP server, skill trên máy
+  dispatch.py   # bộ điều phối: agent rảnh tự nhận ticket, chạy nền từng stage, FAIL thì quay lại
+  worktree.py   # worktree git riêng cho từng ticket
   cli.py        # agents-office [--demo|--events] | building | emit | ask | answer | launch | …
   hooks.py      # hook Claude Code → agent_status
   mcp_server.py # MCP server "office": ask_director, check_answer, report_*
@@ -119,9 +124,14 @@ tests/
   test_roster_session.py      # đội hình TOML, ticket theo phiên, lexer theo đuôi file
   test_building.py   # building.toml, CLI building, launch --office, màn hình tòa nhà
   test_office_setup.py  # dò công cụ, token, sinh workflow/prompt, launch, form thiết lập
+  test_dispatch.py   # mô tả ticket vào prompt, điều phối hết workflow (claude giả), worktree
 ```
 
 ## Nối agent thật
+
+Cách nhanh nhất: vào phòng, bấm `n`, ghi yêu cầu và bật "tự điều phối". Agent rảnh tự nhận,
+chạy lần lượt các bước của workflow trong worktree riêng của ticket, không cần Jira.
+Chi tiết: [docs/dispatch.md](docs/dispatch.md).
 
 Mở một nhân viên là phiên Claude Code thật: `agents-office launch a5 [--ticket HDBCD-1201]`
 (không có `--ticket` thì tự tạo ticket theo phiên) (hook + MCP `ask_director` + prompt theo role). Hướng dẫn: [docs/claude-code.md](docs/claude-code.md).

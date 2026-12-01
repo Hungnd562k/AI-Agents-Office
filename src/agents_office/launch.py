@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agents_office import events
-from agents_office.hooks import ENV_AGENT, ENV_SESSION_TICKET, ENV_TICKET, HOOK_EVENTS
+from agents_office.hooks import ENV_AGENT, ENV_SESSION_TICKET, ENV_STAGE, ENV_TICKET, HOOK_EVENTS
 from agents_office.models import Agent
 from agents_office.roster import ENV_ROSTER, Roster, resolve_roster
 
@@ -65,7 +65,7 @@ Chỉ làm phần việc của vai trò này; việc thuộc vai trò khác thì
 ## Báo cáo (tool của MCP server "office")
 - Bắt đầu mỗi phần việc lớn: report_progress(task) với mô tả ngắn.
 - Xong phần việc: report_done(summary) kèm kết quả cụ thể (commit SHA, kết quả test…).
-{"- Kết luận QC: report_qc(result=PASS|FAIL, evidence)." if r.key in ("qc", "tester") else ""}
+{QC_LINE if r.key in QC_ROLES else ""}
 
 ## Khi logic code nhập nhằng: hỏi, không đoán
 Khi không rõ chủ ý người viết (bug hay cố ý, spec và code mâu thuẫn, xử lý biên/NULL/làm
@@ -81,6 +81,42 @@ cuối cùng cho ticket này.
 """
 
 
+QC_ROLES = ("qc", "tester", "reviewer")
+QC_LINE = ("- Kết luận: report_qc(result=PASS|FAIL, evidence). FAIL đưa ticket về bước code, "
+           "evidence là thứ DEV đọc để sửa.")
+
+
+def ticket_brief(events_path: Path, ticket: str, roster: Roster | None = None) -> str | None:
+    """Nội dung ticket cho agent: yêu cầu, quyết định đã chốt, bàn giao của các bước trước.
+
+    None nếu log chưa có ticket này."""
+    if not events_path.exists():
+        return None
+    office = events.EventLogOffice(events_path, roster=roster)
+    try:
+        t = office.ticket(ticket)
+    except KeyError:
+        return None
+    stages = {s.key: s.label for s in office.roster.stages}
+    names = {a.id: f"{a.name} ({a.role.label})" for a in office.agents}
+    out = [f"# Ticket {t.key}: {t.title}", "",
+           f"Phạm vi: {', '.join(t.scope)}. Bước hiện tại: {office.roster.stages[t.stage].label}."]
+    if t.description:
+        out += ["", "## Yêu cầu của giám đốc", t.description.strip()]
+    if t.decisions():
+        out += ["", "## Quyết định giám đốc đã chốt (làm theo, không hỏi lại)"]
+        out += [f"- [{q.tpl.topic}] {q.tpl.issue} → **{q.answer}**" for q in t.decisions()]
+    if t.handoffs:
+        out += ["", "## Bàn giao từ các bước trước (cũ → mới)"]
+        for h in t.handoffs:
+            flag = " ⚠ CẦN SỬA" if h.kind == "qc_fail" else ""
+            out.append(f"- {stages.get(h.stage, h.stage)} · {names.get(h.agent_id, h.agent_id)}"
+                       f"{flag}: {h.summary}")
+        if t.handoffs[-1].kind == "qc_fail":
+            out += ["", "Lần bàn giao cuối là FAIL: sửa đúng các lỗi nêu trong evidence đó."]
+    return "\n".join(out)
+
+
 def _office_cmd(*args: str) -> list[str]:
     return [sys.executable, "-m", "agents_office", *args]
 
@@ -92,7 +128,9 @@ def describe_roster(roster: Roster) -> str:
 def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
                roster: Roster | None = None, prompt: str | None = None,
                cwd: Path | None = None, claude: str = "claude",
-               extra: list[str] | None = None) -> LaunchPlan:
+               extra: list[str] | None = None, stage: str | None = None,
+               allowed_tools: list[str] | None = None,
+               permission_mode: str | None = None) -> LaunchPlan:
     """Không có `ticket` thì tạo ticket theo phiên (S-<agent>-xxxx), đóng khi phiên kết thúc."""
     roster = roster or resolve_roster()
     agents = {a.id: a for a in roster.build_agents()}
@@ -111,6 +149,8 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
            "MCP_TOOL_TIMEOUT": MCP_TOOL_TIMEOUT_MS}
     if session:
         env[ENV_SESSION_TICKET] = "1"
+    if stage:
+        env[ENV_STAGE] = stage
     if roster.source:
         env[ENV_ROSTER] = str(roster.source)
 
@@ -121,6 +161,9 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     system_prompt = role_prompt(agent, ticket, session=session is not None)
     if doc.is_file():
         system_prompt = doc.read_text(encoding="utf-8").rstrip() + "\n\n" + system_prompt
+    brief = None if session else ticket_brief(events_path, ticket, roster)
+    if brief:  # đặt cuối cùng: phần đổi theo ticket không làm hỏng tiền tố cache
+        system_prompt += "\n" + brief + "\n"
     secret_env = launch_env(office_dir)
     env.update({k: v for k, v in secret_env.items() if not k.endswith("_TOKEN")
                 and k not in ("GITLAB_TOKEN", "GH_TOKEN", "JIRA_API_TOKEN")})
@@ -139,7 +182,9 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
             "--mcp-config", json.dumps(mcp, ensure_ascii=False),
             "--append-system-prompt", system_prompt,
             # một chuỗi duy nhất: flag này nhận nhiều giá trị, tránh nuốt đối số phía sau
-            "--allowedTools", ",".join(f"mcp__office__{t}" for t in OFFICE_TOOLS),
+            "--allowedTools", ",".join([*(f"mcp__office__{t}" for t in OFFICE_TOOLS),
+                                        *(allowed_tools or [])]),
+            *(["--permission-mode", permission_mode] if permission_mode else []),
             *(extra or [])]
     if prompt:
         argv += ["--print", "--", prompt]

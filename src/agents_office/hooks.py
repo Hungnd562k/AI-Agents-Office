@@ -18,6 +18,7 @@ from agents_office import events
 
 ENV_AGENT = "AGENTS_OFFICE_AGENT"
 ENV_TICKET = "AGENTS_OFFICE_TICKET"
+ENV_STAGE = "AGENTS_OFFICE_STAGE"  # stage do bộ điều phối giao (ghi kèm handoff)
 ENV_SESSION_TICKET = "AGENTS_OFFICE_SESSION_TICKET"  # "1": ticket theo phiên, đóng khi hết phiên
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop",
                "SessionEnd")

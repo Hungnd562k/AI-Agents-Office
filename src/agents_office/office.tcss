@@ -62,13 +62,38 @@ Screen {
     border: round $panel-lighten-2;
 }
 
-#cmd {
-    dock: bottom;
-    display: none;
+/* ---------------------------------------------------------- giao việc mới */
+NewTicketScreen {
+    align: center middle;
+    background: $background 60%;
 }
 
-#cmd.visible {
-    display: block;
+#tbox {
+    width: 84;
+    height: auto;
+    max-height: 90%;
+    border: heavy #5fafff;
+    border-title-color: #5fafff;
+    border-title-style: bold;
+    padding: 0 1;
+}
+
+#t-desc {
+    height: 10;
+}
+
+#t-scope, #t-auto-row {
+    height: auto;
+    margin-top: 1;
+}
+
+#t-scope Label, #t-auto-row Label {
+    padding: 1 1 0 1;
+}
+
+#t-hint {
+    color: $text-muted;
+    margin-top: 1;
 }
 
 /* ---------------------------------------------------------- hộp câu hỏi */
