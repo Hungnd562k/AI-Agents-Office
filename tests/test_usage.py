@@ -217,7 +217,8 @@ def check_layout(screen, side_id: str, below_id: str) -> UsagePanel:
 
 @pytest.mark.parametrize("size", [(80, 24), (160, 48)])
 async def test_office_screen_has_usage_panel(size):
-    usage.save(snap(updated=datetime.now(timezone.utc)))
+    real_now = datetime.now(timezone.utc)  # panel so với đồng hồ thật, không phải NOW cố định
+    usage.save(snap(updated=real_now, reset_5h=int((real_now + timedelta(hours=2)).timestamp())))
     app = AgentsOfficeApp(SimulatedOffice(seed=1))
     app.office_screen.paused = True
     async with app.run_test(size=size) as pilot:

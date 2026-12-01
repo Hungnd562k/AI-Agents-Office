@@ -160,6 +160,97 @@ class RunStore:
         return Run(plan.ticket, stage, attempt, plan.agent, child.pid, record)
 
 
+def _is_stream_json(cmd: list[str]) -> bool:
+    return any(a == "--output-format" and b == "stream-json" for a, b in zip(cmd, cmd[1:]))
+
+
+def _clip(text: str, limit: int = 200) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def format_stream_event(event: dict) -> str | None:
+    """Một sự kiện stream-json của `claude -p` → dòng dễ đọc cho `.log`; None: bỏ qua."""
+    kind = event.get("type")
+    if kind == "system" and event.get("subtype") == "init":
+        return f"[phiên] model={event.get('model', '?')} cwd={event.get('cwd', '?')}"
+    if kind == "assistant":
+        out = []
+        content = (event.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and str(block.get("text", "")).strip():
+                out.append(str(block["text"]).rstrip())
+            elif block.get("type") == "tool_use":
+                args = json.dumps(block.get("input"), ensure_ascii=False)
+                out.append(f"→ {block.get('name', '?')} {_clip(args, 160)}")
+        return "\n".join(out) or None
+    if kind == "user":
+        content = (event.get("message") or {}).get("content")
+        errors = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"
+                  and b.get("is_error")] if isinstance(content, list) else []
+        return "\n".join(f"  ✗ lỗi tool: {_clip(b.get('content', ''))}" for b in errors) or None
+    if kind == "result":
+        head = (f"[kết thúc] {event.get('subtype', '?')}"
+                f"{' (lỗi)' if event.get('is_error') else ''} · {event.get('num_turns', '?')} lượt"
+                f" · {event.get('duration_ms', 0) / 1000:.0f}s")
+        if isinstance(event.get("total_cost_usd"), (int, float)):
+            head += f" · ${event['total_cost_usd']:.4f}"
+        body = event.get("result")
+        return head + (f"\n{body}" if isinstance(body, str) and body.strip() else "")
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info") or {}
+        return (f"[usage] {info.get('rateLimitType', '?')} {info.get('status', '?')}"
+                f" utilization={info.get('utilization', '?')}")
+    return None
+
+
+def _record_usage(event: dict) -> None:
+    from agents_office import usage
+    snap = usage.parse_stream_event(event)
+    if snap is None:
+        return
+    try:
+        usage.save(usage.merge(usage.load(), snap))
+    except OSError:  # không ghi được usage thì thôi, không làm chết phiên
+        pass
+
+
+def _run_stream_json(cmd: list[str]) -> int:
+    """Chạy claude với stdout là stream-json: ghi usage, chuyển từng sự kiện thành dòng dễ đọc.
+
+    stderr của claude đi thẳng vào stdout/stderr của run-agent (tức `.log`), như trước."""
+    child = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    assert child.stdout is not None
+    out = sys.stdout
+    for raw in child.stdout:
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        try:
+            event = json.loads(line)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            text = line  # không phải JSON: ghi nguyên văn
+        else:
+            try:
+                _record_usage(event)
+            except Exception:  # noqa: BLE001 — usage lỗi không được làm hỏng log/phiên
+                pass
+            try:
+                text = format_stream_event(event)
+            except Exception:  # noqa: BLE001
+                text = line
+        if text is not None:
+            try:
+                out.write(text + "\n")
+                out.flush()
+            except (OSError, ValueError):
+                pass
+    child.stdout.close()
+    return child.wait()
+
+
 def run_agent(argv: list[str]) -> int:
     """`agents-office run-agent EXIT_FILE -- cmd…`: chạy cmd, ghi mã thoát ra EXIT_FILE."""
     if len(argv) < 3 or argv[1] != "--":
@@ -167,7 +258,7 @@ def run_agent(argv: list[str]) -> int:
         return 2
     exit_file, cmd = Path(argv[0]), argv[2:]
     try:
-        rc = subprocess.run(cmd).returncode
+        rc = _run_stream_json(cmd) if _is_stream_json(cmd) else subprocess.run(cmd).returncode
     except OSError as e:
         print(f"không chạy được {cmd[0]}: {e}", file=sys.stderr)
         rc = 127

@@ -102,27 +102,31 @@ Tuần  ██░░░░░░░░   18%  reset T2 09:00
 Thanh xanh dưới 70%, vàng 70–89%, đỏ từ 90%. Giờ reset tính theo giờ máy. Khi giờ reset đã qua,
 dòng đó hiện `đã reset`. Panel tự đọc lại file mỗi 30 giây.
 
-Dữ liệu lấy từ JSON mà Claude Code đưa cho lệnh statusLine (`rate_limits.five_hour` /
-`seven_day`). Lệnh `agents-office statusline` ghi snapshot vào `~/.config/agents-office/usage.json`
-(đổi bằng `$AGENTS_OFFICE_USAGE`) và in một dòng trạng thái ngắn. Tool không đọc credential
-và không gọi API nào.
+Snapshot nằm ở `~/.config/agents-office/usage.json` (đổi bằng `$AGENTS_OFFICE_USAGE`); xem nhanh
+bằng `agents-office usage`. Tool không đọc credential và không gọi API nào. Có hai nguồn ghi:
 
-- Phiên mở bằng `agents-office launch` đã có sẵn statusLine này. statusLine truyền qua
-  `--settings` được ưu tiên hơn statusline toàn cục, nên trong các phiên này statusline riêng
-  của bạn (nếu có) sẽ không hiện.
-- Muốn mọi phiên Claude interactive trên máy cập nhật panel, gắn vào statusline toàn cục
-  `~/.claude/settings.json`:
+- **Phiên agent do bộ điều phối chạy** (`claude --print`): bộ điều phối thêm
+  `--output-format stream-json --verbose`, và `run-agent` đọc từng sự kiện; sự kiện
+  `rate_limit_event` (`rateLimitType` = `five_hour`/`seven_day`, `utilization`, `resetsAt`) được
+  gộp vào `usage.json`. File `.office/runs/<ticket>/*.log` vẫn là bản dễ đọc (text của agent,
+  `→ Tool …`, lỗi tool, dòng `[kết thúc]`), không phải JSON thô. `agents-office launch -p` trên
+  terminal giữ output text như cũ.
+- **Phiên interactive**: lệnh statusLine `agents-office statusline` đọc `rate_limits.five_hour` /
+  `seven_day` từ JSON Claude Code đưa vào. Phiên mở bằng `agents-office launch` đã có sẵn
+  statusLine này (statusLine qua `--settings` được ưu tiên hơn statusline toàn cục, nên
+  statusline riêng của bạn sẽ không hiện trong các phiên này). Muốn mọi phiên interactive trên
+  máy cập nhật panel:
 
-  ```json
-  {"statusLine": {"type": "command", "command": "agents-office statusline"}}
+  ```
+  agents-office usage --install-statusline          # gắn vào ~/.claude/settings.json
+  agents-office usage --install-statusline --force  # thay statusLine đang có
   ```
 
-  (Không cài `agents-office` vào PATH thì dùng `uv run --project /đường/dẫn/repo agents-office statusline`.)
+  Lệnh giữ nguyên các khóa khác trong settings, không ghi đè statusLine khác nếu thiếu `--force`,
+  và không đụng tới file JSON hỏng.
 
-Giới hạn: statusLine chỉ chạy ở phiên **interactive**. Các phiên `--print` do bộ điều phối chạy
-nền không cập nhật usage. Vì vậy panel ghi `cập nhật HH:MM`, và khi dữ liệu cũ hơn 15 phút thì
-panel chuyển màu mờ, subtitle thành `cũ · HH:MM`. Chưa có file thì panel hiện một dòng mờ
-"Chưa có dữ liệu".
+Panel ghi `cập nhật HH:MM`; khi dữ liệu cũ hơn 15 phút (không agent nào chạy) thì chuyển màu mờ,
+subtitle thành `cũ · HH:MM`. Chưa có file thì panel hiện 2 dòng mờ hướng dẫn cách có dữ liệu.
 
 ## Cấu trúc
 
@@ -147,7 +151,8 @@ src/agents_office/
   hooks.py      # hook Claude Code → agent_status
   mcp_server.py # MCP server "office": ask_director, check_answer, report_*
   launch.py     # mở phiên Claude Code dưới danh nghĩa một nhân viên
-  usage.py      # usage Claude 5h/tuần: parse JSON statusLine, ghi/đọc usage.json
+  usage.py      # usage Claude 5h/tuần: parse statusLine / rate_limit_event, ghi/đọc usage.json,
+                #   gắn statusLine toàn cục
   widgets.py    # Desk (sprite ASCII), Room, PipelineBar, UsagePanel, hộp câu hỏi, chi tiết agent/ticket
   app.py        # OfficeScreen (một văn phòng) + app chạy riêng một office
   office.tcss   # style
@@ -162,6 +167,8 @@ tests/
   test_office_setup.py  # dò công cụ, token, sinh workflow/prompt, launch, form thiết lập
   test_dispatch.py   # mô tả ticket vào prompt, điều phối hết workflow (claude giả), worktree
   test_usage.py      # usage 5h/tuần: parse, usage.json, CLI statusline, panel ở 80x24 / 160x48
+  test_usage_stream.py  # usage từ stream-json của run-agent, merge, usage --install-statusline
+  fixtures/stream_json_sample.jsonl  # mẫu stream-json TỔNG HỢP (chưa phải mẫu thật)
 ```
 
 ## Nối agent thật

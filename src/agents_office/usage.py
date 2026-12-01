@@ -1,8 +1,13 @@
 """Usage Claude theo cửa sổ 5 giờ và giới hạn tuần.
 
-Nguồn duy nhất là JSON mà Claude Code đưa vào stdin của lệnh statusLine
-(`rate_limits.five_hour` / `rate_limits.seven_day`, mỗi cái có `used_percentage`, `resets_at`).
-`agents-office statusline` ghi snapshot ra file; panel trên UI chỉ đọc file đó.
+Hai nguồn, cùng ghi một file snapshot; panel trên UI chỉ đọc file đó:
+
+- phiên agent do bộ điều phối chạy (`claude -p --output-format stream-json`): `run-agent` bắt
+  sự kiện `rate_limit_event` (mỗi sự kiện một cửa sổ) → `parse_stream_event` + `merge`;
+- phiên interactive: JSON Claude Code đưa vào stdin của lệnh statusLine
+  (`rate_limits.five_hour` / `rate_limits.seven_day`, mỗi cái có `used_percentage`, `resets_at`)
+  → `agents-office statusline`.
+
 Không đọc credential, không gọi API nào.
 
 Định dạng file (cửa sổ thiếu thì là null):
@@ -93,6 +98,56 @@ def parse_statusline(payload, now: datetime | None = None) -> UsageSnapshot | No
     return UsageSnapshot(five_hour=five, seven_day=week, updated_at=now or _now())
 
 
+# rate_limit_event của `claude -p --output-format stream-json`: loại cửa sổ → trường snapshot
+_STREAM_WINDOWS = {"five_hour": "five_hour", "seven_day": "seven_day"}
+
+
+def _utilization_pct(raw) -> float | None:
+    """`utilization` ≤ 1 là tỉ lệ (0.42 → 42%), > 1 coi là phần trăm sẵn."""
+    if not _is_number(raw) or raw != raw:  # NaN
+        return None
+    pct = float(raw) * 100 if raw <= 1 else float(raw)
+    return min(100.0, max(0.0, pct))
+
+
+def parse_stream_event(event, now: datetime | None = None) -> UsageSnapshot | None:
+    """Snapshot (một cửa sổ) từ sự kiện `rate_limit_event`; None nếu không dùng được. Không raise.
+
+        {"type": "rate_limit_event",
+         "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour",
+                             "resetsAt": 1764590400, "utilization": 0.42}}
+    """
+    if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+        return None
+    info = event.get("rate_limit_info")
+    if not isinstance(info, dict):
+        return None
+    field = _STREAM_WINDOWS.get(info.get("rateLimitType"))
+    pct = _utilization_pct(info.get("utilization"))
+    if field is None or pct is None:
+        return None
+    window = UsageWindow(used_percentage=pct, resets_at=_parse_reset(info.get("resetsAt")))
+    return UsageSnapshot(**{"five_hour": None, "seven_day": None, field: window},
+                         updated_at=now or _now())
+
+
+def merge(old: UsageSnapshot | None, new: UsageSnapshot) -> UsageSnapshot:
+    """Cửa sổ `new` không có thì lấy từ `old`, trừ khi cửa sổ cũ đã qua giờ reset."""
+    if old is None:
+        return new
+
+    def pick(fresh: UsageWindow | None, prev: UsageWindow | None) -> UsageWindow | None:
+        if fresh is not None:
+            return fresh
+        if prev is None or (prev.resets_at is not None and prev.resets_at <= new.updated_at):
+            return None
+        return prev
+
+    return UsageSnapshot(five_hour=pick(new.five_hour, old.five_hour),
+                         seven_day=pick(new.seven_day, old.seven_day),
+                         updated_at=new.updated_at)
+
+
 def _window_json(w: UsageWindow | None):
     if w is None:
         return None
@@ -134,6 +189,82 @@ def load(path: Path | None = None) -> UsageSnapshot | None:
         return None
     return UsageSnapshot(five_hour=five, seven_day=week,
                          updated_at=updated.astimezone(timezone.utc))
+
+
+def claude_settings_path() -> Path:
+    """Settings người dùng của Claude Code (`$CLAUDE_CONFIG_DIR` hoặc ~/.claude)."""
+    root = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    return Path(root) / "settings.json"
+
+
+def statusline_command() -> str:
+    import shlex
+    import sys
+    return shlex.join([sys.executable, "-m", "agents_office", "statusline"])
+
+
+class InstallError(Exception):
+    """Không gắn được statusLine (file hỏng, đã có statusLine khác…)."""
+
+
+def install_statusline(path: Path | None = None, *, force: bool = False) -> str:
+    """Gắn `agents-office statusline` vào settings toàn cục của Claude Code; trả thông báo.
+
+    Không ghi đè statusLine khác trừ khi `force`; file JSON hỏng thì không đụng tới.
+    Ghi nguyên tử, giữ nguyên các khóa khác."""
+    path = path or claude_settings_path()
+    command = statusline_command()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    except OSError as e:
+        raise InstallError(f"không đọc được {path}: {e}") from e
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as e:
+        raise InstallError(f"{path} không phải JSON hợp lệ ({e}); sửa tay rồi chạy lại") from e
+    if not isinstance(data, dict):
+        raise InstallError(f"{path} không phải object JSON; sửa tay rồi chạy lại")
+    current = data.get("statusLine")
+    if isinstance(current, dict) and current.get("command") == command:
+        return f"statusLine đã được gắn sẵn trong {path}"
+    if current is not None and not force:
+        raise InstallError(
+            f"{path} đã có statusLine khác: {json.dumps(current, ensure_ascii=False)}\n"
+            f"Dùng --force để thay bằng agents-office, hoặc tự gọi lệnh sau trong statusLine "
+            f"của bạn (nó đọc JSON từ stdin):\n  {command}")
+    data["statusLine"] = {"type": "command", "command": command}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return f"đã gắn statusLine vào {path} (có hiệu lực ở phiên Claude Code interactive mới)"
+
+
+def describe(snap: UsageSnapshot | None, path: Path | None = None) -> str:
+    """Mô tả snapshot hiện tại cho `agents-office usage`."""
+    path = path or usage_path()
+    if snap is None:
+        return (f"Chưa có dữ liệu usage ({path}).\n"
+                "Nguồn: phiên agent do bộ điều phối chạy, hoặc phiên interactive có statusLine "
+                "(agents-office usage --install-statusline).")
+    lines = [f"File: {path}",
+             f"Cập nhật: {snap.updated_at.astimezone():%Y-%m-%d %H:%M}"
+             f"{' (cũ)' if snap.is_stale() else ''}"]
+    for label, w in (("5h", snap.five_hour), ("Tuần", snap.seven_day)):
+        if w is None:
+            lines.append(f"{label:<5} —")
+            continue
+        reset = f", reset {w.resets_at.astimezone():%Y-%m-%d %H:%M}" if w.resets_at else ""
+        lines.append(f"{label:<5} {w.used_percentage:.0f}%{reset}")
+    return "\n".join(lines)
 
 
 def statusline_text(payload, snap: UsageSnapshot | None) -> str:

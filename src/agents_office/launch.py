@@ -20,6 +20,7 @@ from agents_office.models import Agent
 from agents_office.roster import ENV_ROSTER, Roster, resolve_roster
 
 MCP_TOOL_TIMEOUT_MS = str(24 * 3600 * 1000)  # ask_director có thể chờ giám đốc rất lâu
+STREAM_JSON_ARGS = ("--output-format", "stream-json", "--verbose")
 OFFICE_TOOLS = ("ask_director", "check_answer", "report_progress", "report_done", "report_qc")
 
 
@@ -130,8 +131,13 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
                cwd: Path | None = None, claude: str = "claude",
                extra: list[str] | None = None, stage: str | None = None,
                allowed_tools: list[str] | None = None,
-               permission_mode: str | None = None) -> LaunchPlan:
-    """Không có `ticket` thì tạo ticket theo phiên (S-<agent>-xxxx), đóng khi phiên kết thúc."""
+               permission_mode: str | None = None,
+               stream_json: bool | None = None) -> LaunchPlan:
+    """Không có `ticket` thì tạo ticket theo phiên (S-<agent>-xxxx), đóng khi phiên kết thúc.
+
+    `stream_json` (mặc định: bật khi có `prompt`): phiên `--print` xuất
+    `--output-format stream-json --verbose` để `run-agent` bắt sự kiện rate-limit và ghi usage
+    (phiên --print không chạy statusLine). `launch -p` trên terminal tắt cờ này."""
     roster = roster or resolve_roster()
     agents = {a.id: a for a in roster.build_agents()}
     if agent_id not in agents:
@@ -174,7 +180,8 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     settings = {"hooks": {name: ([{"matcher": "*", **hook_entry[0]}] if name == "PreToolUse"
                                  else hook_entry)
                           for name in HOOK_EVENTS},
-                # ghi usage 5h/tuần cho panel (chỉ chạy ở phiên interactive)
+                # ghi usage 5h/tuần cho panel (chỉ chạy ở phiên interactive;
+                # phiên --print lấy usage qua stream-json, xem dispatch.run_agent)
                 "statusLine": {"type": "command",
                                "command": shlex.join(_office_cmd("statusline"))}}
     mcp = {"mcpServers": {"office": {"command": sys.executable,
@@ -190,6 +197,8 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
             *(["--permission-mode", permission_mode] if permission_mode else []),
             *(extra or [])]
     if prompt:
+        if stream_json is not False:
+            argv += [*STREAM_JSON_ARGS]
         argv += ["--print", "--", prompt]
     return LaunchPlan(argv=argv, env=env, cwd=cwd, ticket=ticket, session=session,
                       agent=agent_id, secret_env=secret_env,

@@ -16,6 +16,8 @@
   agents-office dispatch [--office KEY] [--once]
                                         # chạy bộ điều phối không cần TUI (mặc định: mọi office)
   agents-office roster [--init]         # xem đội hình / tạo .office/roster.toml mẫu
+  agents-office usage [--install-statusline [--force]]
+                                        # xem usage 5h/tuần / gắn statusLine toàn cục
   agents-office hook | mcp | statusline # Claude Code tự gọi (do launch cấu hình)
 
 Đường dẫn log: --events, hoặc biến môi trường AGENTS_OFFICE_EVENTS.
@@ -159,6 +161,19 @@ def cmd_statusline(args) -> int:
     return 0
 
 
+def cmd_usage(args) -> int:
+    from agents_office import usage
+    if args.install_statusline:
+        try:
+            print(usage.install_statusline(force=args.force))
+        except usage.InstallError as e:
+            print(f"lỗi: {e}", file=sys.stderr)
+            return 1
+        return 0
+    print(usage.describe(usage.load()))
+    return 0
+
+
 def cmd_mcp(args) -> int:
     from agents_office import mcp_server
     mcp_server.main()
@@ -179,7 +194,8 @@ def cmd_launch(args) -> int:
         else:
             roster = resolve_roster(args.roster)
         plan = launch.build_plan(args.agent, args.ticket, path, roster=roster,
-                                 prompt=args.print, cwd=cwd, claude=args.claude, extra=extra)
+                                 prompt=args.print, cwd=cwd, claude=args.claude, extra=extra,
+                                 stream_json=False)  # người đọc output trên terminal
     except ValueError as e:
         print(f"lỗi: {e}", file=sys.stderr)
         return 1
@@ -452,6 +468,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("statusline", help="(Claude Code gọi) đọc JSON statusLine từ stdin, "
                         "ghi usage 5h/tuần cho panel, in một dòng trạng thái")
     sp.set_defaults(func=cmd_statusline)
+
+    sp = sub.add_parser("usage", help="xem usage 5h/tuần đã ghi, hoặc gắn statusLine toàn cục")
+    sp.add_argument("--install-statusline", action="store_true",
+                    help="gắn `agents-office statusline` vào ~/.claude/settings.json "
+                         "(phiên Claude interactive nào cũng ghi usage)")
+    sp.add_argument("--force", action="store_true",
+                    help="thay statusLine đang có bằng agents-office")
+    sp.set_defaults(func=cmd_usage)
 
     sp = sub.add_parser("mcp", help="(Claude Code gọi) chạy MCP server office qua stdio")
     sp.set_defaults(func=cmd_mcp)

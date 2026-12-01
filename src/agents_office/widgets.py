@@ -228,7 +228,8 @@ def render_ticket(ticket: Ticket, name_of, stages: Sequence[Stage]) -> Text:
 # --------------------------------------------------------------- usage panel
 USAGE_REFRESH_SECONDS = 30
 USAGE_BAR_CELLS = 10
-USAGE_EMPTY = "Chưa có dữ liệu · cần phiên Claude có statusline"
+USAGE_EMPTY = ("Chưa có dữ liệu · chạy agent, hoặc:\n"   # mỗi dòng ≤ 40 ký tự
+               "agents-office usage --install-statusline")
 WEEKDAYS = ("T2", "T3", "T4", "T5", "T6", "T7", "CN")
 MUTED = "grey50"
 
@@ -262,7 +263,8 @@ def _usage_line(label: str, w: UsageWindow | None, now: datetime, weekly: bool,
 
 
 def render_usage(snap: UsageSnapshot | None, now: datetime | None = None) -> Text:
-    """Nội dung panel usage: 2 dòng (5h, Tuần), mỗi dòng ≤ 40 ký tự; không dữ liệu thì 1 dòng mờ."""
+    """Nội dung panel usage: 2 dòng (5h, Tuần), mỗi dòng ≤ 40 ký tự; không dữ liệu thì 2 dòng
+    hướng dẫn mờ."""
     if snap is None:
         return Text(USAGE_EMPTY, style=f"italic {MUTED}")
     now = now or datetime.now(timezone.utc)
