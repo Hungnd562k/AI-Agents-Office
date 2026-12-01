@@ -89,3 +89,14 @@ không lộ token/nội dung nhạy cảm vào usage.json; merge cửa sổ đú
 
 ## Ngoài phạm vi
 - Đọc credential / gọi endpoint usage của Anthropic (phương án C, đã loại).
+
+## Kết quả (merge vào main)
+- Commit: e1c2739 (stream-json + `usage --install-statusline`), c3993ca (đọc `unifiedWindows`
+  theo định dạng thật của claude 2.1.333, khóa file khi ghi usage, log UTF-8).
+- REVIEW PASS 2 vòng; QC vòng 1 FAIL (thiếu `unifiedWindows`), vòng 2 PASS. `uv run pytest` → 243 passed.
+- Chưa xác minh bằng phiên `claude -p` thật (lệnh bị từ chối quyền trong các phiên agent);
+  định dạng lấy từ mã binary claude 2.1.333. Fixture `tests/fixtures/stream_json_sample.jsonl`
+  vẫn là mẫu tổng hợp. Xác minh cuối: sau merge, chạy một agent qua dispatcher rồi kiểm
+  `~/.config/agents-office/usage.json` có 2 cửa sổ và panel hiện %.
+- Nit còn lại: `cli.py` statusline gọi `usage.save` không khóa (snapshot đủ, ghi nguyên tử —
+  chấp nhận); file `usage.json.lock` nằm lại trong thư mục config; khóa fcntl không có trên Windows.
