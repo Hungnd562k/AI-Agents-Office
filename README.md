@@ -10,6 +10,7 @@ Có hai nguồn dữ liệu: **giả lập** (mặc định) và **event log JSO
 ```bash
 uv run agents-office        # dữ liệu giả lập (hoặc: uv run python -m agents_office)
 uv run agents-office --events [PATH]   # đọc event log, mặc định .office/events.jsonl
+uv run agents-office roster [--init]    # xem đội hình / tạo .office/roster.toml mẫu
 uv run pytest               # test logic simulator + UI (Textual pilot)
 ```
 
@@ -59,7 +60,8 @@ Các mẫu câu hỏi giả lập nằm trong `questions.py`.
 src/agents_office/
   models.py     # Role, Agent, Ticket, Status, Stage, Question
   questions.py  # mẫu điểm nhập nhằng theo role (giả lập)
-  roster.py     # danh sách role, nhân sự, phòng, pipeline — sửa ở đây để đổi đội hình
+  roster.py     # Roster: role, nhân sự, phòng, pipeline; mặc định CD_NOVA_AI, đọc được từ TOML
+  roster_template.toml  # mẫu đội hình cho repo Python (agents-office roster --init)
   source.py     # OfficeSource: interface duy nhất UI dùng để đọc/ghi trạng thái văn phòng
   simulator.py  # SimulatedOffice: cài đặt OfficeSource bằng dữ liệu giả lập
   events.py     # EventLogOffice: cài đặt OfficeSource từ event log; ghi/đọc/chờ câu trả lời
@@ -76,12 +78,13 @@ tests/
   test_app.py        # UI: trả lời qua modal, Esc để sau, tạo ticket
   test_events.py     # event log: replay, đọc tăng dần, event hỏng, kênh trả lời, CLI
   test_claude_integration.py  # hook, MCP server (client in-process), launch
+  test_roster_session.py      # đội hình TOML, ticket theo phiên, lexer theo đuôi file
 ```
 
 ## Nối agent thật
 
-Mở một nhân viên là phiên Claude Code thật: `agents-office launch a5 --ticket HDBCD-1201`
-(hook + MCP `ask_director` + prompt theo role). Hướng dẫn: [docs/claude-code.md](docs/claude-code.md).
+Mở một nhân viên là phiên Claude Code thật: `agents-office launch a5 [--ticket HDBCD-1201]`
+(không có `--ticket` thì tự tạo ticket theo phiên) (hook + MCP `ask_director` + prompt theo role). Hướng dẫn: [docs/claude-code.md](docs/claude-code.md).
 
 Agent/hook ghi event bằng `agents-office emit …`, hỏi giám đốc bằng `agents-office ask …`
 (chờ và nhận câu trả lời qua stdout), UI chạy với `--events`. Đặc tả: [docs/events.md](docs/events.md).

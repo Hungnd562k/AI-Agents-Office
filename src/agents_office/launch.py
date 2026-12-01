@@ -10,16 +10,27 @@ import json
 import os
 import shlex
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from agents_office import events
-from agents_office.hooks import ENV_AGENT, ENV_TICKET, HOOK_EVENTS
+from agents_office.hooks import ENV_AGENT, ENV_SESSION_TICKET, ENV_TICKET, HOOK_EVENTS
 from agents_office.models import Agent
-from agents_office.roster import build_roster
+from agents_office.roster import ENV_ROSTER, Roster, resolve_roster
 
 MCP_TOOL_TIMEOUT_MS = str(24 * 3600 * 1000)  # ask_director có thể chờ giám đốc rất lâu
 OFFICE_TOOLS = ("ask_director", "check_answer", "report_progress", "report_done", "report_qc")
+
+
+@dataclass
+class SessionTicket:
+    """Ticket tự tạo cho phiên không gắn ticket; tự đóng khi phiên kết thúc."""
+
+    key: str
+    title: str
+    scope: list[str]
+    stage: str
 
 
 @dataclass
@@ -27,15 +38,21 @@ class LaunchPlan:
     argv: list[str]
     env: dict[str, str]  # biến được thêm/đổi so với môi trường hiện tại
     cwd: Path | None
+    ticket: str
+    session: SessionTicket | None = None
+    agent: str = ""
 
 
-def role_prompt(agent: Agent, ticket: str) -> str:
+def role_prompt(agent: Agent, ticket: str, session: bool = False) -> str:
     r = agent.role
     duties = "\n".join(f"- {d}" for d in r.duties)
+    work = (f"đang trong một phiên làm việc tự do (mã {ticket}), không gắn ticket cụ thể; "
+            f"yêu cầu đến từ người dùng trong phiên" if session
+            else f"đang làm ticket {ticket}")
     return f"""\
 # Văn phòng AI Agents
 
-Bạn là {agent.name}, vai trò {r.title} ({r.label}), đang làm ticket {ticket}.
+Bạn là {agent.name}, vai trò {r.title} ({r.label}), {work}.
 Giám đốc theo dõi trạng thái của bạn trên bảng điều khiển của văn phòng.
 
 ## Nhiệm vụ của vai trò
@@ -65,17 +82,34 @@ def _office_cmd(*args: str) -> list[str]:
     return [sys.executable, "-m", "agents_office", *args]
 
 
-def build_plan(agent_id: str, ticket: str, events_path: Path, *, prompt: str | None = None,
+def describe_roster(roster: Roster) -> str:
+    return ", ".join(f"{a.id}={a.name}({a.role.label})" for a in roster.build_agents())
+
+
+def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
+               roster: Roster | None = None, prompt: str | None = None,
                cwd: Path | None = None, claude: str = "claude",
                extra: list[str] | None = None) -> LaunchPlan:
-    agents = {a.id: a for a in build_roster()}
+    """Không có `ticket` thì tạo ticket theo phiên (S-<agent>-xxxx), đóng khi phiên kết thúc."""
+    roster = roster or resolve_roster()
+    agents = {a.id: a for a in roster.build_agents()}
     if agent_id not in agents:
-        known = ", ".join(f"{a.id}={a.name}({a.role.label})" for a in agents.values())
-        raise ValueError(f"không có agent {agent_id}. Đội hình: {known}")
+        raise ValueError(f"không có agent {agent_id}. Đội hình {roster.name}: "
+                         f"{describe_roster(roster)}")
     agent = agents[agent_id]
+    session = None
+    if not ticket:
+        ticket = f"S-{agent_id}-{uuid.uuid4().hex[:4]}"
+        title = " ".join(prompt.split())[:60] if prompt else f"Phiên của {agent.name}"
+        session = SessionTicket(key=ticket, title=title, scope=[agent.role.key],
+                                stage=roster.stages[roster.stage_for_role(agent.role.key)].key)
     events_path = events_path.resolve()
     env = {ENV_AGENT: agent_id, ENV_TICKET: ticket, events.ENV_PATH: str(events_path),
            "MCP_TOOL_TIMEOUT": MCP_TOOL_TIMEOUT_MS}
+    if session:
+        env[ENV_SESSION_TICKET] = "1"
+    if roster.source:
+        env[ENV_ROSTER] = str(roster.source)
 
     hook_cmd = shlex.join(_office_cmd("hook"))
     hook_entry = [{"hooks": [{"type": "command", "command": hook_cmd, "timeout": 10}]}]
@@ -88,21 +122,33 @@ def build_plan(agent_id: str, ticket: str, events_path: Path, *, prompt: str | N
     argv = [claude,
             "--settings", json.dumps(settings, ensure_ascii=False),
             "--mcp-config", json.dumps(mcp, ensure_ascii=False),
-            "--append-system-prompt", role_prompt(agent, ticket),
+            "--append-system-prompt", role_prompt(agent, ticket, session=session is not None),
             # một chuỗi duy nhất: flag này nhận nhiều giá trị, tránh nuốt đối số phía sau
             "--allowedTools", ",".join(f"mcp__office__{t}" for t in OFFICE_TOOLS),
             *(extra or [])]
     if prompt:
         argv += ["--print", "--", prompt]
-    return LaunchPlan(argv=argv, env=env, cwd=cwd)
+    return LaunchPlan(argv=argv, env=env, cwd=cwd, ticket=ticket, session=session,
+                      agent=agent_id)
 
 
-def warn_if_unknown_ticket(events_path: Path, ticket: str) -> None:
+def open_session_ticket(plan: LaunchPlan, events_path: Path) -> None:
+    """Ghi ticket theo phiên lên bảng và giao cho agent."""
+    s = plan.session
+    if s is None:
+        return
+    events.append_event(events_path, "ticket_created", by="launch", ticket=s.key,
+                        title=s.title, scope=s.scope, session=True)
+    events.append_event(events_path, "stage_started", by="launch", ticket=s.key,
+                        stage=s.stage, assignees=[plan.agent])
+
+
+def warn_if_unknown_ticket(events_path: Path, ticket: str, roster: Roster | None = None) -> None:
     if not events_path.exists():
         print(f"chú ý: chưa có log {events_path}; UI sẽ không thấy ticket {ticket} "
               f"cho tới khi có `ticket_created`", file=sys.stderr)
         return
-    office = events.EventLogOffice(events_path)
+    office = events.EventLogOffice(events_path, roster=roster)
     if ticket not in {t.key for t in office.tickets}:
         print(f"chú ý: log chưa có ticket {ticket}; tạo bằng "
               f"`agents-office emit ticket_created ticket={ticket} title=…`", file=sys.stderr)

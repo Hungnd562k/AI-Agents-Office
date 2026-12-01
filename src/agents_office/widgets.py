@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from rich.console import Group
 from rich.syntax import Syntax
 from rich.text import Text
@@ -13,10 +15,24 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from agents_office.models import Agent, Question, Status, Ticket
-from agents_office.roster import STAGES
+from agents_office.models import Agent, Question, Stage, Status, Ticket
 
 ASK_COLOR = Status.ASKING.color
+
+
+def split_location(location: str) -> tuple[str, int | None]:
+    """"FeeService.cs:142" → ("FeeService.cs", 142); không có số dòng → (…, None)."""
+    path, sep, line = location.rpartition(":")
+    if sep and path:
+        return path, int(line) if line.strip().isdigit() else None
+    return location, None
+
+
+def lexer_for(location: str, snippet: str | None = None) -> str:
+    """Tên lexer tô màu code, đoán theo đuôi file trong location."""
+    path, _ = split_location(location)
+    lexer = Syntax.guess_lexer(path.strip(), snippet)
+    return "text" if lexer == "default" else lexer
 
 # Sprite ASCII: (đầu, thân) theo trạng thái, 2 frame cho animation
 SPRITES: dict[Status, list[tuple[str, str]]] = {
@@ -111,9 +127,9 @@ class Room(Container):
 class PipelineBar(Static):
     """Thanh workflow: số ticket ở mỗi stage, kèm số câu hỏi đang chờ."""
 
-    def show(self, tickets: list[Ticket]) -> None:
+    def show(self, tickets: list[Ticket], stages: Sequence[Stage]) -> None:
         t = Text()
-        for i, s in enumerate(STAGES):
+        for i, s in enumerate(stages):
             here = [k for k in tickets if k.stage == i and k.state in ("active", "waiting")]
             asking = any(k.open_questions() for k in here)
             if asking:
@@ -123,7 +139,7 @@ class PipelineBar(Static):
             else:
                 style = "#9e9e9e on #3a3a3a"
             t.append(f" {s.label} {len(here)} ", style=style)
-            if i < len(STAGES) - 1:
+            if i < len(stages) - 1:
                 t.append(" ▶ ", style="grey50")
         done = sum(1 for k in tickets if k.state == "done")
         blocked = sum(1 for k in tickets if k.state == "blocked")
@@ -160,12 +176,12 @@ def render_agent(agent: Agent, question: Question | None) -> Text:
     return t
 
 
-def render_ticket(ticket: Ticket, name_of) -> Text:
+def render_ticket(ticket: Ticket, name_of, stages: Sequence[Stage]) -> Text:
     t = Text()
     t.append(f"{ticket.key}  ", style="bold")
     t.append_text(badge("+".join(s.upper() for s in ticket.scope), "#a8a8a8"))
     t.append(f"\n{ticket.title}", style="grey85")
-    stage = "—" if ticket.state == "done" else STAGES[ticket.stage].label
+    stage = "—" if ticket.state == "done" else stages[ticket.stage].label
     t.append(f"\n\nStage:     {stage} · {ticket.state}")
     t.append(f"\nQC fail:   {ticket.qc_fails}")
     who = ", ".join(name_of(a) for a in ticket.assignees) or "—"
@@ -206,10 +222,9 @@ class QuestionScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         q, a = self.q, self.agent
-        line = q.tpl.location.rsplit(":", 1)[-1]
-        start = int(line) if line.isdigit() else 1
-        code = Syntax(q.tpl.snippet, "csharp", theme="monokai",
-                      line_numbers=True, start_line=start, word_wrap=True)
+        _, line = split_location(q.tpl.location)
+        code = Syntax(q.tpl.snippet, lexer_for(q.tpl.location), theme="monokai",
+                      line_numbers=True, start_line=line or 1, word_wrap=True)
         mode = ("Mọi việc còn lại đều phụ thuộc câu này, đang dừng hẳn." if q.blocking
                 else "Vẫn đang làm phần độc lập trong lúc chờ.")
         with Vertical(id="qbox"):

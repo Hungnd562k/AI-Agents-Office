@@ -8,7 +8,7 @@ from itertools import count
 
 from agents_office.models import Agent, Question, Status, Ticket
 from agents_office.questions import QUESTION_BANK
-from agents_office.roster import SAMPLE_TICKETS, STAGES, TASKS, build_roster
+from agents_office.roster import DEFAULT_ROSTER, SAMPLE_TICKETS, STAGES, TASKS, build_roster
 
 MAX_QC_FAILS = 2  # theo AGENTS.md: vẫn FAIL sau hai vòng sửa → dừng trước release
 ASK_CHANCE = 0.12  # xác suất mỗi tick một agent gặp điểm nhập nhằng
@@ -25,6 +25,7 @@ class SimulatedOffice:
     """Cài đặt `OfficeSource` bằng dữ liệu giả lập."""
 
     description = "dữ liệu giả lập"
+    roster = DEFAULT_ROSTER  # kịch bản giả lập dựa trên các role CD_NOVA_AI
 
     def __init__(self, seed: int | None = None) -> None:
         self.rng = random.Random(seed)

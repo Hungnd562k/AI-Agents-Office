@@ -21,7 +21,7 @@ from typing import Any
 from rich.markup import escape
 
 from agents_office.models import Agent, Question, QuestionTemplate, Status, Ticket
-from agents_office.roster import STAGES, TASKS, build_roster
+from agents_office.roster import Roster, resolve_roster
 
 VERSION = 1
 DEFAULT_PATH = Path(".office/events.jsonl")
@@ -29,7 +29,6 @@ ENV_PATH = "AGENTS_OFFICE_EVENTS"
 DONE_COOLDOWN = 2  # nhịp giữ trạng thái DONE trước khi về IDLE
 
 STATUS_BY_NAME = {s.name.lower(): s for s in Status}
-STAGE_INDEX = {s.key: i for i, s in enumerate(STAGES)}
 
 # type → các field bắt buộc
 REQUIRED: dict[str, tuple[str, ...]] = {
@@ -43,6 +42,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "decision_reused": ("ticket", "agent", "question"),
     "qc_result": ("ticket", "result"),
     "ticket_blocked": ("ticket",),
+    "ticket_done": ("ticket",),
     "log": ("message",),
 }
 
@@ -185,9 +185,10 @@ def wait_answer(path: Path, qid: str, timeout: float | None = None,
 class EventLogOffice:
     """Cài đặt `OfficeSource` bằng cách dựng lại trạng thái từ event log."""
 
-    def __init__(self, path: Path | str | None = None, agents: list[Agent] | None = None) -> None:
+    def __init__(self, path: Path | str | None = None, roster: Roster | None = None) -> None:
         self.path = Path(path) if path is not None else default_path()
-        self.agents: list[Agent] = agents if agents is not None else build_roster()
+        self.roster = roster if roster is not None else resolve_roster()
+        self.agents: list[Agent] = self.roster.build_agents()
         self.tickets: list[Ticket] = []
         self._agents = {a.id: a for a in self.agents}
         self._tickets: dict[str, Ticket] = {}
@@ -314,7 +315,8 @@ class EventLogOffice:
 
     def _on_stage_started(self, e: dict[str, Any]) -> str:
         t = self._get_ticket(e)
-        if e["stage"] not in STAGE_INDEX:
+        index = self.roster.stage_index(e["stage"])
+        if index is None:
             raise _Skip(f"stage không hợp lệ {e['stage']}")
         assignees = [self._get_agent(aid) for aid in e.get("assignees") or []]
         warn = ""
@@ -325,14 +327,14 @@ class EventLogOffice:
             a = self._agents.get(aid)
             if a and a.ticket == t.key and a not in assignees:
                 a.status, a.task, a.ticket = Status.IDLE, None, None
-        t.stage = STAGE_INDEX[e["stage"]]
+        t.stage = index
         t.state, t.progress, t.stage_asks = "active", 0, 0
         t.need = int(e.get("need") or t.need)
         t.assignees = [a.id for a in assignees]
-        stage = STAGES[t.stage]
+        stage = self.roster.stages[t.stage]
         for a in assignees:
             a.status, a.ticket, a.question = Status.WORKING, t.key, None
-            a.task = TASKS.get((stage.key, a.role.key), stage.label)
+            a.task = self.roster.task_for(stage, a.role.key)
         names = ", ".join(self._name(a) for a in assignees) or "chưa giao"
         return f"[b]{escape(t.key)}[/] → [i]{stage.label}[/]: {names}{warn}"
 
@@ -347,9 +349,9 @@ class EventLogOffice:
         warn = ""
         if t.open_questions():
             warn = f" [red]⚠ đóng stage khi còn {len(t.open_questions())} câu hỏi mở[/]"
-        label = STAGES[t.stage].label
+        label = self.roster.stages[t.stage].label
         self._release(t, Status.DONE)
-        if t.stage + 1 >= len(STAGES):
+        if t.stage + 1 >= len(self.roster.stages):
             t.state = "done"
             return f"[b green]{escape(t.key)}[/] hoàn tất ✓{warn}"
         t.stage += 1
@@ -392,7 +394,7 @@ class EventLogOffice:
                                options=options,
                                suggested=suggested if 0 <= suggested < len(options) else 0)
         q = Question(id=qid, ticket=t.key, agent_id=a.id,
-                     stage=str(e.get("stage") or STAGES[t.stage].key), tpl=tpl,
+                     stage=str(e.get("stage") or self.roster.stages[t.stage].key), tpl=tpl,
                      blocking=bool(e.get("blocking")), asked_at=_hhmm(e.get("ts")),
                      task_before=a.task)
         self._questions[qid] = q
@@ -440,6 +442,16 @@ class EventLogOffice:
         if result == "PASS":
             return f"[b]{escape(t.key)}[/] QC [green]PASS[/]"
         raise _Skip(f"kết quả QC không hợp lệ {e['result']}")
+
+    def _on_ticket_done(self, e: dict[str, Any]) -> str:
+        t = self._get_ticket(e)
+        warn = ""
+        if t.open_questions():
+            warn = f" [red]⚠ còn {len(t.open_questions())} câu hỏi chưa trả lời[/]"
+        self._release(t, Status.DONE)
+        t.state = "done"
+        reason = f": {escape(str(e['reason']))}" if e.get("reason") else ""
+        return f"[b green]{escape(t.key)}[/] hoàn tất ✓{reason}{warn}"
 
     def _on_ticket_blocked(self, e: dict[str, Any]) -> str:
         t = self._get_ticket(e)

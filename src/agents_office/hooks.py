@@ -18,6 +18,7 @@ from agents_office import events
 
 ENV_AGENT = "AGENTS_OFFICE_AGENT"
 ENV_TICKET = "AGENTS_OFFICE_TICKET"
+ENV_SESSION_TICKET = "AGENTS_OFFICE_SESSION_TICKET"  # "1": ticket theo phiên, đóng khi hết phiên
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop",
                "SessionEnd")
 MCP_PREFIX = "mcp__office__"  # tool của chính văn phòng tự ghi event, hook bỏ qua
@@ -88,6 +89,10 @@ def run(stdin: TextIO = sys.stdin, env: dict[str, str] | None = None) -> int:
             if env.get(ENV_TICKET):
                 fields["ticket"] = env[ENV_TICKET]
         path = Path(env.get(events.ENV_PATH) or events.DEFAULT_PATH)
+        if (hook.get("hook_event_name") == "SessionEnd" and env.get(ENV_SESSION_TICKET) == "1"
+                and env.get(ENV_TICKET)):
+            events.append_event(path, "ticket_done", by="hook:SessionEnd",
+                                ticket=env[ENV_TICKET], reason="phiên kết thúc")
         events.append_event(path, "agent_status", by=f"hook:{hook.get('hook_event_name')}",
                             **fields)
     except Exception as e:  # noqa: BLE001 — hook không được làm hỏng phiên Claude

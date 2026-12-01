@@ -1,0 +1,123 @@
+# Đội hình văn phòng: dùng bằng cách đặt ở .office/roster.toml, hoặc --roster PATH,
+# hoặc biến môi trường AGENTS_OFFICE_ROSTER.
+# Mẫu này dành cho một repo Python nhỏ (ví dụ chính AI Agents Office).
+
+name = "Python app team"
+
+# Vai trò: key dùng trong people/stages; label hiện trên badge; duties đưa vào prompt agent.
+[[roles]]
+key = "lead"
+label = "LEAD"
+title = "Điều phối / Tech Lead"
+color = "#d75fd7"
+duties = [
+  "Làm rõ yêu cầu, chia việc thành bước nhỏ có thể kiểm chứng",
+  "Chốt thiết kế/interface trước khi code",
+  "Tích hợp, cập nhật README/docs, quyết định merge",
+]
+
+[[roles]]
+key = "dev"
+label = "DEV"
+title = "Lập trình viên Python/Textual"
+color = "#3a96ff"
+duties = [
+  "Sửa code trong worktree riêng, thay đổi nhỏ và tập trung",
+  "Viết/cập nhật test pytest cho hành vi mới",
+  "Chạy `uv run pytest` trước khi báo xong; trả commit SHA",
+]
+
+[[roles]]
+key = "reviewer"
+label = "REVIEW"
+title = "Review code"
+color = "#00d7d7"
+duties = [
+  "Đọc diff tìm bug, case biên, chỗ thiếu test",
+  "Không tự sửa code; ghi nhận xét cụ thể kèm file:line",
+]
+
+[[roles]]
+key = "tester"
+label = "TEST"
+title = "Kiểm thử độc lập"
+color = "#ffaf00"
+duties = [
+  "Lập kịch bản test trước khi xem diff",
+  "Chạy app thật (TUI qua Textual pilot hoặc terminal) và test suite",
+  "Kết luận PASS/FAIL kèm evidence",
+]
+
+# Nhân sự: id dùng cho `agents-office launch <id>`; bỏ id thì tự đặt a0, a1…
+# room: bàn được xếp theo phòng, theo thứ tự xuất hiện.
+[[people]]
+id = "lead"
+name = "An"
+role = "lead"
+room = "Phòng Điều phối"
+
+[[people]]
+id = "dev1"
+name = "Bình"
+role = "dev"
+room = "Khu Dev"
+
+[[people]]
+id = "dev2"
+name = "Châu"
+role = "dev"
+room = "Khu Dev"
+
+[[people]]
+id = "rev"
+name = "Dũng"
+role = "reviewer"
+room = "Review & Test"
+
+[[people]]
+id = "test"
+name = "Hà"
+role = "tester"
+room = "Review & Test"
+
+# Pipeline: ticket đi qua các stage theo thứ tự.
+[[stages]]
+key = "plan"
+label = "Kế hoạch"
+roles = ["lead"]
+
+[[stages]]
+key = "build"
+label = "Code"
+roles = ["dev"]
+
+[[stages]]
+key = "review"
+label = "Review"
+roles = ["reviewer"]
+
+[[stages]]
+key = "test"
+label = "Test"
+roles = ["tester"]
+
+[[stages]]
+key = "merge"
+label = "Merge"
+roles = ["lead"]
+
+# Việc mặc định hiện trên bàn khi được giao stage: [tasks.<stage>] <role> = "..."
+[tasks.plan]
+lead = "Làm rõ yêu cầu, chia bước"
+
+[tasks.build]
+dev = "Code + test trong worktree"
+
+[tasks.review]
+reviewer = "Review diff"
+
+[tasks.test]
+tester = "Test độc lập"
+
+[tasks.merge]
+lead = "Tích hợp, cập nhật docs"

@@ -9,11 +9,37 @@ và gắn sẵn ba thứ:
 | **MCP server `office`** (`agents-office mcp`) | Tool cho agent: `ask_director`, `check_answer`, `report_progress`, `report_done`, `report_qc`. |
 | **Prompt theo role** | Nhiệm vụ của role (từ `roster.py`) + quy tắc: code nhập nhằng thì hỏi, không đoán. |
 
-Agent, ticket và file log được truyền qua biến môi trường `AGENTS_OFFICE_AGENT`,
-`AGENTS_OFFICE_TICKET`, `AGENTS_OFFICE_EVENTS`. `MCP_TOOL_TIMEOUT` được đặt 24h để
+Agent, ticket, file log và đội hình được truyền qua biến môi trường `AGENTS_OFFICE_AGENT`,
+`AGENTS_OFFICE_TICKET`, `AGENTS_OFFICE_EVENTS`, `AGENTS_OFFICE_ROSTER`. `MCP_TOOL_TIMEOUT` được đặt 24h để
 `ask_director` chờ giám đốc được lâu.
 
-## Chạy thử
+## Dùng nhanh: phát triển chính repo này (không cần ticket)
+
+```bash
+uv run agents-office roster --init      # tạo .office/roster.toml: LEAD, DEV×2, REVIEW, TEST
+uv run agents-office roster             # xem id nhân viên
+
+# terminal 1: bảng văn phòng
+uv run agents-office --events
+
+# terminal 2: agent làm trong worktree riêng (để không làm hỏng chính bộ công cụ đang chạy)
+git worktree add ../aao-dev1 -b agent/dev1
+uv run agents-office launch dev1 --cwd ../aao-dev1
+```
+
+Không truyền `--ticket` thì `launch` tự tạo một **ticket theo phiên** (`S-dev1-xxxx`, tiêu đề lấy từ
+`-p` nếu có), đặt vào stage đầu tiên có role của nhân viên đó, và hook `SessionEnd` tự đóng ticket
+khi thoát phiên. Câu hỏi và quyết định trong phiên được gắn vào ticket đó.
+
+## Đội hình
+
+Đội hình được tìm theo thứ tự: `--roster PATH`, biến `AGENTS_OFFICE_ROSTER`, `.office/roster.toml`,
+và cuối cùng là đội hình mặc định CD_NOVA_AI trong `roster.py`. Định dạng xem file mẫu
+`agents-office roster --init` tạo ra (roles, people, stages, tasks). `launch` truyền đường dẫn
+tuyệt đối của file qua `AGENTS_OFFICE_ROSTER` nên `--cwd` sang worktree khác vẫn dùng đúng đội hình.
+Giả lập (`agents-office` không có `--events`) luôn dùng đội hình mặc định.
+
+## Chạy thử với ticket cụ thể
 
 ```bash
 export AGENTS_OFFICE_EVENTS=$PWD/.office/events.jsonl
@@ -32,7 +58,7 @@ uv run agents-office launch a5 --ticket HDBCD-1201 --cwd ../cd-host-suite-HDBCD-
 #    xem lệnh sẽ chạy:  ... --dry-run
 ```
 
-Danh sách id nhân viên: chạy `launch` với một id sai, lệnh sẽ in ra cả đội hình.
+Danh sách id nhân viên: `agents-office roster`.
 
 ## Hỏi giám đốc
 

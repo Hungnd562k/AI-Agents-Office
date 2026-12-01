@@ -10,7 +10,6 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import DataTable, Footer, Header, Input, RichLog, Static
 
 from agents_office.models import Question
-from agents_office.roster import ROOMS, STAGES
 from agents_office.simulator import SimulatedOffice
 from agents_office.source import OfficeSource
 from agents_office.widgets import (Desk, PipelineBar, QuestionScreen, Room,
@@ -52,7 +51,7 @@ class AgentsOfficeApp(App):
         yield PipelineBar(id="pipeline")
         with Horizontal(id="main"):
             with VerticalScroll(id="floor"):
-                for room in ROOMS:
+                for room in self.office.roster.rooms:
                     yield Room(room, [a for a in self.office.agents if a.room == room])
             with Vertical(id="side"):
                 with VerticalScroll(id="detail"):
@@ -91,7 +90,7 @@ class AgentsOfficeApp(App):
 
     def _subtitle(self) -> str:
         state = "⏸ tạm dừng" if self.paused else f"▶ x{self.speed_idx + 1}"
-        return f"workflow CD_NOVA_AI · {state}"
+        return f"đội hình {self.office.roster.name} · {state}"
 
     def _step(self) -> None:
         if self.paused:
@@ -114,13 +113,13 @@ class AgentsOfficeApp(App):
             desk.animate_frame()
 
     def _refresh_all(self) -> None:
-        self.pipeline.show(self.office.tickets)
+        self.pipeline.show(self.office.tickets, self.office.roster.stages)
         table = self.table
         keep = (self.focus_target[1]
                 if self.focus_target and self.focus_target[0] == "ticket" else None)
         table.clear()
         for t in reversed(self.office.tickets):
-            stage = "—" if t.state == "done" else STAGES[t.stage].label
+            stage = "—" if t.state == "done" else self.office.roster.stages[t.stage].label
             pending = len(t.open_questions())
             table.add_row(t.key, stage, STATE_LABEL[t.state],
                           "+".join(s.upper() for s in t.scope),
@@ -144,7 +143,8 @@ class AgentsOfficeApp(App):
             q = self.office.question(a.question) if a.question else None
             self.detail_body.update(render_agent(a, q))
         else:
-            self.detail_body.update(render_ticket(self.office.ticket(ident), self._name_of))
+            self.detail_body.update(render_ticket(self.office.ticket(ident), self._name_of,
+                                                  self.office.roster.stages))
 
     def _log(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")

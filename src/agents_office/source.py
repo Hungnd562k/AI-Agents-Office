@@ -10,12 +10,14 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from agents_office.models import Agent, Question, Ticket
+from agents_office.roster import Roster
 
 
 @runtime_checkable
 class OfficeSource(Protocol):
     agents: list[Agent]
     tickets: list[Ticket]
+    roster: Roster  # phòng, stage… để UI vẽ
 
     @property
     def description(self) -> str:

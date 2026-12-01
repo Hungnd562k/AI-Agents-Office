@@ -6,8 +6,10 @@
   agents-office ask --ticket … --agent … --topic … --location … --issue … -o A -o B
                                         # hỏi giám đốc, chờ và in câu trả lời ra stdout
   agents-office answer QID "câu trả lời"  # giám đốc trả lời không qua UI
-  agents-office launch a4 --ticket T [-p PROMPT] [-- claude args]
+  agents-office launch a4 [--ticket T] [-p PROMPT] [-- claude args]
                                         # mở phiên Claude Code dưới danh nghĩa nhân viên a4
+                                        # (không --ticket: tự tạo ticket theo phiên)
+  agents-office roster [--init]         # xem đội hình / tạo .office/roster.toml mẫu
   agents-office hook | mcp              # Claude Code tự gọi (do launch cấu hình)
 
 Đường dẫn log: --events, hoặc biến môi trường AGENTS_OFFICE_EVENTS.
@@ -21,6 +23,7 @@ import sys
 from pathlib import Path
 
 from agents_office import events
+from agents_office.roster import DEFAULT_ROSTER_PATH, RosterError, resolve_roster, roster_template
 
 EXIT_TIMEOUT = 2
 
@@ -51,7 +54,15 @@ def cmd_ui(args) -> int:
 
     office = None
     if args.ui_events is not None:
-        office = events.EventLogOffice(args.ui_events or events.default_path())
+        try:
+            roster = resolve_roster(args.roster)
+        except RosterError as e:
+            print(f"lỗi: {e}", file=sys.stderr)
+            return 1
+        office = events.EventLogOffice(args.ui_events or events.default_path(), roster=roster)
+    elif args.roster:
+        print("chú ý: --roster chỉ áp dụng khi chạy với --events; giả lập dùng đội hình mặc định",
+              file=sys.stderr)
     AgentsOfficeApp(office).run()
     return 0
 
@@ -117,7 +128,8 @@ def cmd_launch(args) -> int:
     path = _path(args)
     extra = args.claude_args
     try:
-        plan = launch.build_plan(args.agent, args.ticket, path, prompt=args.print,
+        plan = launch.build_plan(args.agent, args.ticket, path,
+                                 roster=resolve_roster(args.roster), prompt=args.print,
                                  cwd=Path(args.cwd) if args.cwd else None,
                                  claude=args.claude, extra=extra)
     except ValueError as e:
@@ -125,17 +137,48 @@ def cmd_launch(args) -> int:
         return 1
     if args.dry_run:
         print(json.dumps({"cwd": str(plan.cwd) if plan.cwd else None, "env": plan.env,
+                          "ticket": plan.ticket, "session": plan.session is not None,
                           "argv": plan.argv}, ensure_ascii=False, indent=2))
         return 0
-    launch.warn_if_unknown_ticket(path, args.ticket)
+    if plan.session:
+        launch.open_session_ticket(plan, path)
+        print(f"ticket theo phiên: {plan.ticket}", file=sys.stderr)
+    else:
+        launch.warn_if_unknown_ticket(path, plan.ticket)
     launch.execute(plan)
     return 0  # không tới đây: execute thay tiến trình
+
+
+def cmd_roster(args) -> int:
+    if args.init is not None:
+        target = Path(args.init or DEFAULT_ROSTER_PATH)
+        if target.exists() and not args.force:
+            print(f"{target} đã tồn tại (dùng --force để ghi đè)", file=sys.stderr)
+            return 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(roster_template(), encoding="utf-8")
+        print(f"đã tạo {target}")
+        return 0
+    try:
+        roster = resolve_roster(args.roster)
+    except RosterError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    print(f"Đội hình: {roster.name} ({roster.source or 'mặc định trong code'})")
+    print("Pipeline: " + " → ".join(f"{s.label}[{','.join(s.roles)}]" for s in roster.stages))
+    for room in roster.rooms:
+        print(f"\n{room}")
+        for a in roster.build_agents():
+            if a.room == room:
+                print(f"  {a.id:<8} {a.name:<10} {a.role.label:<8} {a.role.title}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="agents-office", description="AI Agents Office")
     p.add_argument("--events", dest="ui_events", nargs="?", const="", default=None,
                    metavar="PATH", help="chạy UI trên event log thay vì giả lập")
+    p.add_argument("--roster", metavar="TOML", help="file đội hình (mặc định .office/roster.toml)")
     p.set_defaults(func=cmd_ui)
     sub = p.add_subparsers(dest="cmd")
 
@@ -180,14 +223,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("launch", help="mở phiên Claude Code dưới danh nghĩa một nhân viên",
                         epilog="đối số thêm cho claude đặt sau --, vd: -- --model sonnet")
     common(sp)
-    sp.add_argument("agent", help="agent id trong roster (a0, a1…)")
-    sp.add_argument("--ticket", required=True)
+    sp.add_argument("agent", help="id nhân viên (xem `agents-office roster`)")
+    sp.add_argument("--ticket", help="ticket đang làm; bỏ trống thì tạo ticket theo phiên")
+    sp.add_argument("--roster", metavar="TOML", help="file đội hình")
     sp.add_argument("--cwd", help="thư mục làm việc (vd worktree của ticket)")
     sp.add_argument("-p", "--print", metavar="PROMPT",
                     help="chạy không tương tác với prompt này (claude --print)")
     sp.add_argument("--claude", default="claude", help="lệnh claude")
     sp.add_argument("--dry-run", action="store_true", help="chỉ in lệnh sẽ chạy")
     sp.set_defaults(func=cmd_launch)
+
+    sp = sub.add_parser("roster", help="xem đội hình hiện tại, hoặc tạo file mẫu")
+    sp.add_argument("--roster", metavar="TOML", help="file đội hình cần xem")
+    sp.add_argument("--init", nargs="?", const="", default=None, metavar="PATH",
+                    help=f"tạo file đội hình mẫu (mặc định {DEFAULT_ROSTER_PATH})")
+    sp.add_argument("--force", action="store_true", help="ghi đè khi --init")
+    sp.set_defaults(func=cmd_roster)
 
     sp = sub.add_parser("hook", help="(Claude Code gọi) đọc JSON hook từ stdin, ghi trạng thái")
     sp.set_defaults(func=cmd_hook)

@@ -23,8 +23,8 @@ phần mới. Không có tiến trình server nào. File chính là nguồn sự
 
 ## Loại event
 
-Agent id là id trong `roster.py` (`a0`, `a1`…). Stage là key trong `STAGES`:
-`intake, analyze, build, integrate, qc, release, report, cleanup`.
+Agent id và stage lấy theo đội hình đang dùng (`agents-office roster` để xem). Đội hình mặc định
+(CD_NOVA_AI) có id `a0`, `a1`… và stage `intake, analyze, build, integrate, qc, release, report, cleanup`.
 
 | `type` | Field bắt buộc | Field tùy chọn | Tác dụng |
 | --- | --- | --- | --- |
@@ -38,6 +38,7 @@ Agent id là id trong `roster.py` (`a0`, `a1`…). Stage là key trong `STAGES`:
 | `decision_reused` | `ticket`, `agent`, `question` | | Agent dùng lại quyết định đã có, không hỏi lại |
 | `qc_result` | `ticket`, `result` (`PASS`/`FAIL`) | | FAIL tăng số vòng QC✗ |
 | `ticket_blocked` | `ticket` | `reason` | Ticket dừng, người làm → Bị chặn |
+| `ticket_done` | `ticket` | `reason` | Đóng ticket ngay (dùng cho ticket theo phiên); cảnh báo nếu còn câu hỏi mở |
 | `log` | `message` | `agent` | Một dòng tự do trong log hoạt động |
 
 App **không tự áp luật**, chỉ hiển thị đúng những gì được ghi. Ví dụ: không tự chặn QC
