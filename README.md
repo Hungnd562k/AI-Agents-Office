@@ -107,7 +107,9 @@ Dữ liệu lấy từ JSON mà Claude Code đưa cho lệnh statusLine (`rate_l
 (đổi bằng `$AGENTS_OFFICE_USAGE`) và in một dòng trạng thái ngắn. Tool không đọc credential
 và không gọi API nào.
 
-- Phiên mở bằng `agents-office launch` đã có sẵn statusLine này.
+- Phiên mở bằng `agents-office launch` đã có sẵn statusLine này. statusLine truyền qua
+  `--settings` được ưu tiên hơn statusline toàn cục, nên trong các phiên này statusline riêng
+  của bạn (nếu có) sẽ không hiện.
 - Muốn mọi phiên Claude interactive trên máy cập nhật panel, gắn vào statusline toàn cục
   `~/.claude/settings.json`:
 
