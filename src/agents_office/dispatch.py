@@ -200,9 +200,15 @@ def format_stream_event(event: dict) -> str | None:
         body = event.get("result")
         return head + (f"\n{body}" if isinstance(body, str) and body.strip() else "")
     if kind == "rate_limit_event":
-        info = event.get("rate_limit_info") or {}
-        return (f"[usage] {info.get('rateLimitType', '?')} {info.get('status', '?')}"
-                f" utilization={info.get('utilization', '?')}")
+        from agents_office import usage
+        info = event.get("rate_limit_info")
+        info = info if isinstance(info, dict) else {}
+        snap = usage.parse_stream_event(event)
+        parts = [f"{label} {w.used_percentage:.0f}%"
+                 for label, w in (("5h", snap and snap.five_hour), ("tuần", snap and snap.seven_day))
+                 if w is not None]
+        return (f"[usage] {info.get('status', '?')} · {' · '.join(parts) or 'không có số liệu'}"
+                f" (rateLimitType={info.get('rateLimitType', '?')})")
     return None
 
 
@@ -212,7 +218,7 @@ def _record_usage(event: dict) -> None:
     if snap is None:
         return
     try:
-        usage.save(usage.merge(usage.load(), snap))
+        usage.update(snap)
     except OSError:  # không ghi được usage thì thôi, không làm chết phiên
         pass
 
@@ -223,7 +229,8 @@ def _run_stream_json(cmd: list[str]) -> int:
     stderr của claude đi thẳng vào stdout/stderr của run-agent (tức `.log`), như trước."""
     child = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     assert child.stdout is not None
-    out = sys.stdout
+    # .log luôn là UTF-8, không phụ thuộc locale (locale ascii làm mất dòng tiếng Việt)
+    out = getattr(sys.stdout, "buffer", None)
     for raw in child.stdout:
         line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
         try:
@@ -243,8 +250,12 @@ def _run_stream_json(cmd: list[str]) -> int:
                 text = line
         if text is not None:
             try:
-                out.write(text + "\n")
-                out.flush()
+                if out is not None:
+                    out.write((text + "\n").encode("utf-8", errors="replace"))
+                    out.flush()
+                else:
+                    sys.stdout.write(text + "\n")
+                    sys.stdout.flush()
             except (OSError, ValueError):
                 pass
     child.stdout.close()

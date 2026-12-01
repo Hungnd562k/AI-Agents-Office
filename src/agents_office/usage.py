@@ -3,7 +3,8 @@
 Hai nguồn, cùng ghi một file snapshot; panel trên UI chỉ đọc file đó:
 
 - phiên agent do bộ điều phối chạy (`claude -p --output-format stream-json`): `run-agent` bắt
-  sự kiện `rate_limit_event` (mỗi sự kiện một cửa sổ) → `parse_stream_event` + `merge`;
+  sự kiện `rate_limit_event` (`rate_limit_info.unifiedWindows`) → `parse_stream_event` +
+  `update` (load → merge → save dưới khóa file);
 - phiên interactive: JSON Claude Code đưa vào stdin của lệnh statusLine
   (`rate_limits.five_hour` / `rate_limits.seven_day`, mỗi cái có `used_percentage`, `resets_at`)
   → `agents-office statusline`.
@@ -102,33 +103,61 @@ def parse_statusline(payload, now: datetime | None = None) -> UsageSnapshot | No
 _STREAM_WINDOWS = {"five_hour": "five_hour", "seven_day": "seven_day"}
 
 
-def _utilization_pct(raw) -> float | None:
-    """`utilization` ≤ 1 là tỉ lệ (0.42 → 42%), > 1 coi là phần trăm sẵn."""
+def _utilization_pct(raw, *, ratio: bool = False) -> float | None:
+    """`utilization` ≤ 1 là tỉ lệ (0.42 → 42%), > 1 coi là phần trăm sẵn.
+
+    `ratio=True` (nguồn `unifiedWindows`, lấy từ header anthropic-ratelimit-unified-*-utilization):
+    luôn là tỉ lệ, kể cả khi vượt 1 (1.02 → 100%)."""
     if not _is_number(raw) or raw != raw:  # NaN
         return None
-    pct = float(raw) * 100 if raw <= 1 else float(raw)
+    pct = float(raw) * 100 if ratio or raw <= 1 else float(raw)
     return min(100.0, max(0.0, pct))
 
 
+def _unified_window(raw) -> UsageWindow | None:
+    if not isinstance(raw, dict):
+        return None
+    pct = _utilization_pct(raw.get("utilization"), ratio=True)
+    if pct is None:
+        return None
+    return UsageWindow(used_percentage=pct, resets_at=_parse_reset(raw.get("resetsAt")))
+
+
 def parse_stream_event(event, now: datetime | None = None) -> UsageSnapshot | None:
-    """Snapshot (một cửa sổ) từ sự kiện `rate_limit_event`; None nếu không dùng được. Không raise.
+    """Snapshot từ sự kiện `rate_limit_event`; None nếu không dùng được. Không raise.
+
+    Định dạng của Claude Code (đối chiếu bản 2.1.333): số liệu nằm trong
+    `rate_limit_info.unifiedWindows.{five_hour,seven_day}` = {utilization: tỉ lệ 0..1,
+    resetsAt: epoch giây} — một sự kiện đủ cả hai cửa sổ, có cả ở trạng thái "allowed":
 
         {"type": "rate_limit_event",
          "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour",
-                             "resetsAt": 1764590400, "utilization": 0.42}}
+                             "resetsAt": 1764590400, "isUsingOverage": false,
+                             "unifiedWindows": {
+                                 "five_hour": {"utilization": 0.42, "resetsAt": 1764590400},
+                                 "seven_day": {"utilization": 0.17, "resetsAt": 1765000000}}}}
+
+    Không có `unifiedWindows` dùng được thì lấy `rateLimitType` + `utilization` ở cấp trên
+    (chỉ có khi status=allowed_warning) — một cửa sổ.
     """
     if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
         return None
     info = event.get("rate_limit_info")
     if not isinstance(info, dict):
         return None
-    field = _STREAM_WINDOWS.get(info.get("rateLimitType"))
-    pct = _utilization_pct(info.get("utilization"))
-    if field is None or pct is None:
-        return None
-    window = UsageWindow(used_percentage=pct, resets_at=_parse_reset(info.get("resetsAt")))
-    return UsageSnapshot(**{"five_hour": None, "seven_day": None, field: window},
-                         updated_at=now or _now())
+    windows = {"five_hour": None, "seven_day": None}
+    unified = info.get("unifiedWindows")
+    if isinstance(unified, dict):
+        for field in _STREAM_WINDOWS:
+            windows[_STREAM_WINDOWS[field]] = _unified_window(unified.get(field))
+    if windows["five_hour"] is None and windows["seven_day"] is None:
+        field = _STREAM_WINDOWS.get(info.get("rateLimitType"))
+        pct = _utilization_pct(info.get("utilization"))
+        if field is None or pct is None:
+            return None
+        windows[field] = UsageWindow(used_percentage=pct,
+                                     resets_at=_parse_reset(info.get("resetsAt")))
+    return UsageSnapshot(**windows, updated_at=now or _now())
 
 
 def merge(old: UsageSnapshot | None, new: UsageSnapshot) -> UsageSnapshot:
@@ -189,6 +218,24 @@ def load(path: Path | None = None) -> UsageSnapshot | None:
         return None
     return UsageSnapshot(five_hour=five, seven_day=week,
                          updated_at=updated.astimezone(timezone.utc))
+
+
+def update(snap: UsageSnapshot, path: Path | None = None) -> UsageSnapshot:
+    """load → merge → save dưới khóa `<file>.lock` (nhiều agent ghi song song không đè nhau).
+
+    Không có fcntl (Windows) thì ghi không khóa. Lỗi IO được raise (OSError)."""
+    path = path or usage_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover
+        fcntl = None
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        merged = merge(load(path), snap)
+        save(merged, path)
+    return merged
 
 
 def claude_settings_path() -> Path:

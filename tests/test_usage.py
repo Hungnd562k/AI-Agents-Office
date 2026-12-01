@@ -29,10 +29,11 @@ def payload(five=42.0, week=18.0, **extra) -> dict:
     return {"session_id": "s", "model": {"display_name": "Opus"}, "rate_limits": limits, **extra}
 
 
-def snap(five=42.0, week=18.0, updated=NOW, reset_5h=RESET_5H) -> UsageSnapshot:
+def snap(five=42.0, week=18.0, updated=NOW, reset_5h=RESET_5H,
+         reset_week=RESET_WEEK) -> UsageSnapshot:
     def w(pct, ts):
         return None if pct is None else UsageWindow(pct, datetime.fromtimestamp(ts, timezone.utc))
-    return UsageSnapshot(five_hour=w(five, reset_5h), seven_day=w(week, RESET_WEEK),
+    return UsageSnapshot(five_hour=w(five, reset_5h), seven_day=w(week, reset_week),
                          updated_at=updated)
 
 
@@ -218,7 +219,8 @@ def check_layout(screen, side_id: str, below_id: str) -> UsagePanel:
 @pytest.mark.parametrize("size", [(80, 24), (160, 48)])
 async def test_office_screen_has_usage_panel(size):
     real_now = datetime.now(timezone.utc)  # panel so với đồng hồ thật, không phải NOW cố định
-    usage.save(snap(updated=real_now, reset_5h=int((real_now + timedelta(hours=2)).timestamp())))
+    usage.save(snap(updated=real_now, reset_5h=int((real_now + timedelta(hours=2)).timestamp()),
+                    reset_week=int((real_now + timedelta(days=3)).timestamp())))
     app = AgentsOfficeApp(SimulatedOffice(seed=1))
     app.office_screen.paused = True
     async with app.run_test(size=size) as pilot:

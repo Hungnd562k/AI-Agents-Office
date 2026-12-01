@@ -107,8 +107,9 @@ bằng `agents-office usage`. Tool không đọc credential và không gọi API
 
 - **Phiên agent do bộ điều phối chạy** (`claude --print`): bộ điều phối thêm
   `--output-format stream-json --verbose`, và `run-agent` đọc từng sự kiện; sự kiện
-  `rate_limit_event` (`rateLimitType` = `five_hour`/`seven_day`, `utilization`, `resetsAt`) được
-  gộp vào `usage.json`. File `.office/runs/<ticket>/*.log` vẫn là bản dễ đọc (text của agent,
+  `rate_limit_event` (`rate_limit_info.unifiedWindows.five_hour`/`.seven_day`, mỗi cái có
+  `utilization` là tỉ lệ 0..1 và `resetsAt`; thiếu thì dùng `rateLimitType` + `utilization` cấp
+  trên) được gộp vào `usage.json` (có khóa file khi nhiều agent chạy song song). File `.office/runs/<ticket>/*.log` vẫn là bản dễ đọc (text của agent,
   `→ Tool …`, lỗi tool, dòng `[kết thúc]`), không phải JSON thô. `agents-office launch -p` trên
   terminal giữ output text như cũ.
 - **Phiên interactive**: lệnh statusLine `agents-office statusline` đọc `rate_limits.five_hour` /

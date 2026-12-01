@@ -1,7 +1,8 @@
 """Usage từ phiên `claude -p --output-format stream-json` (DIR-5e2305) và lệnh `usage`.
 
-tests/fixtures/stream_json_sample.jsonl là mẫu TỔNG HỢP theo kiểu SDKRateLimitEvent của Claude
-Code (chưa lấy được mẫu thật trong phiên DEV); QC xác minh lại bằng một phiên thật.
+tests/fixtures/stream_json_sample.jsonl là mẫu TỔNG HỢP, nhưng `rate_limit_info` theo schema QC
+đọc từ mã claude 2.1.333 (số liệu trong `unifiedWindows`, utilization là tỉ lệ 0..1, resetsAt
+giây); chưa có mẫu từ phiên thật — QC xác minh lại bằng một phiên `claude -p` thật.
 """
 
 from __future__ import annotations
@@ -39,8 +40,56 @@ def rl(kind="five_hour", util=0.42, reset=1830000000, **extra) -> dict:
 def test_parse_fixture_events():
     snaps = [s for s in (usage.parse_stream_event(e, now=NOW) for e in sample()) if s]
     assert len(snaps) == 2
-    assert snaps[0] == UsageSnapshot(UsageWindow(42.0, RESET_5H), None, NOW)
-    assert snaps[1] == UsageSnapshot(None, UsageWindow(18.0, RESET_WEEK), NOW)
+    assert snaps[0] == UsageSnapshot(UsageWindow(42.0, RESET_5H), UsageWindow(17.0, RESET_WEEK), NOW)
+    assert snaps[1] == UsageSnapshot(UsageWindow(43.0, RESET_5H), UsageWindow(25.0, RESET_WEEK), NOW)
+
+
+def unified(status="allowed", five=(0.42, 1830000000), week=(0.17, 1830300000), **top) -> dict:
+    windows = {}
+    if five is not None:
+        windows["five_hour"] = {"utilization": five[0], "resetsAt": five[1]}
+    if week is not None:
+        windows["seven_day"] = {"utilization": week[0], "resetsAt": week[1]}
+    info = {"status": status, "resetsAt": 1830000000, "rateLimitType": "five_hour",
+            "isUsingOverage": False, "unifiedWindows": windows, **top}
+    return {"type": "rate_limit_event", "rate_limit_info": info}
+
+
+def test_parse_allowed_event_with_only_unified_windows():
+    """Trường hợp QC tái hiện: status=allowed, không có utilization cấp trên."""
+    s = usage.parse_stream_event(unified(), now=NOW)
+    assert s == UsageSnapshot(UsageWindow(42.0, RESET_5H), UsageWindow(17.0, RESET_WEEK), NOW)
+
+
+def test_parse_unified_windows_always_ratio():
+    # vượt giới hạn: 1.02 là tỉ lệ → kẹp 100%, không phải 1.02%; 1.0 → 100%; 0 → 0%
+    s = usage.parse_stream_event(unified(status="rejected", five=(1.02, 1830000000),
+                                         week=(1.0, 1830300000)))
+    assert s.five_hour.used_percentage == 100.0 and s.seven_day.used_percentage == 100.0
+    assert usage.parse_stream_event(unified(five=(0, 1830000000))).five_hour.used_percentage == 0
+
+
+def test_parse_unified_windows_partial_and_bad_values():
+    s = usage.parse_stream_event(unified(week=None))
+    assert s.five_hour.used_percentage == 42.0 and s.seven_day is None
+    s = usage.parse_stream_event(unified(week=("0.3", 1830300000)))
+    assert s.seven_day is None
+    s = usage.parse_stream_event(unified(five=(0.5, None)))
+    assert s.five_hour == UsageWindow(50.0, None)
+
+
+def test_parse_unified_preferred_over_top_level():
+    s = usage.parse_stream_event(unified(rateLimitType="seven_day", utilization=0.99))
+    assert s.five_hour.used_percentage == 42.0 and s.seven_day.used_percentage == 17.0
+
+
+def test_parse_falls_back_to_top_level_when_unified_unusable():
+    for windows in ({}, {"five_hour": {"resetsAt": 1830000000}}, [], None):
+        ev = rl(kind="seven_day", util=0.91, unifiedWindows=windows)
+        s = usage.parse_stream_event(ev)
+        assert s.five_hour is None and s.seven_day.used_percentage == 91.0, windows
+    no_util = unified(five=None, week=None)
+    assert usage.parse_stream_event(no_util) is None
 
 
 @pytest.mark.parametrize("util, want", [(0, 0.0), (0.5, 50.0), (1, 100.0), (1.0, 100.0),
@@ -88,6 +137,16 @@ def test_merge_drops_window_already_reset():
     assert usage.merge(old, UsageSnapshot(w(5, None), None, NOW)).seven_day == old.seven_day
 
 
+def test_update_merges_under_lock(tmp_path):
+    path = tmp_path / "u" / "usage.json"
+    usage.update(UsageSnapshot(w(10, NOW + timedelta(hours=1)), w(20, NOW + timedelta(days=2)),
+                               NOW - timedelta(minutes=1)), path)
+    merged = usage.update(UsageSnapshot(w(30, NOW + timedelta(hours=1)), None, NOW), path)
+    assert usage.load(path) == merged
+    assert merged.five_hour.used_percentage == 30 and merged.seven_day.used_percentage == 20
+    assert (tmp_path / "u" / "usage.json.lock").exists()
+
+
 # ------------------------------------------------------------ build_plan
 def test_build_plan_stream_json_only_for_print(tmp_path):
     ev = tmp_path / "ev.jsonl"
@@ -120,7 +179,8 @@ sys.exit(int(sys.argv[3]))
 """
 
 
-def run_fake(tmp_path: Path, rc: int = 0, extra_lines: int = 0) -> tuple[int, str]:
+def run_fake(tmp_path: Path, rc: int = 0, extra_lines: int = 0,
+             env: dict | None = None) -> tuple[int, str]:
     """Chạy run-agent như RunStore.start: stdout+stderr vào .log, cmd có stream-json."""
     script = tmp_path / "fake_claude.py"
     script.write_text(FAKE_CLAUDE, encoding="utf-8")
@@ -129,7 +189,8 @@ def run_fake(tmp_path: Path, rc: int = 0, extra_lines: int = 0) -> tuple[int, st
            sys.executable, str(script), str(FIXTURE), str(extra_lines), str(rc),
            "--output-format", "stream-json"]
     with open(log, "wb") as f:
-        code = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=dict(os.environ),
+        code = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT,
+                              env={**os.environ, **(env or {})},
                               timeout=60).returncode
     assert exit_file.read_text() == str(code)
     return code, log.read_text(encoding="utf-8")
@@ -139,13 +200,22 @@ def test_run_agent_stream_json_writes_usage_and_readable_log(tmp_path):
     code, log = run_fake(tmp_path, rc=3)
     assert code == 3
     s = usage.load()
-    assert s.five_hour == UsageWindow(42.0, RESET_5H)
-    assert s.seven_day == UsageWindow(18.0, RESET_WEEK)  # hai sự kiện được gộp
+    assert s.five_hour == UsageWindow(43.0, RESET_5H)  # sự kiện sau thắng
+    assert s.seven_day == UsageWindow(25.0, RESET_WEEK)
     assert '"type"' not in log  # không ghi JSON thô
     for want in ("[phiên] model=claude-opus-5-5", "Đang đọc code.", "→ Read", "src/x.py",
-                 "✗ lỗi tool: File does not exist.", "[usage] five_hour", "[kết thúc] success",
+                 "✗ lỗi tool: File does not exist.", "[usage] allowed · 5h 42% · tuần 17%",
+                 "[usage] allowed_warning · 5h 43% · tuần 25%", "[kết thúc] success",
                  "dòng không phải json", "lỗi trên stderr"):
         assert want in log, want
+
+
+def test_run_agent_log_is_utf8_under_ascii_locale(tmp_path):
+    # claude giả cũng chạy dưới locale này: backslashreplace để nó không chết (JSON vẫn hợp lệ)
+    env = {"PYTHONIOENCODING": "ascii:backslashreplace", "LC_ALL": "C", "LANG": "C",
+           "PYTHONUTF8": "0"}
+    code, log = run_fake(tmp_path, env=env)
+    assert code == 0 and "Đang đọc code." in log and "[usage] allowed · 5h 42%" in log
 
 
 def test_run_agent_stream_json_many_lines_no_deadlock(tmp_path):
