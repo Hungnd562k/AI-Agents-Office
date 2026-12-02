@@ -48,16 +48,19 @@ mới có.
 
 **Agent chạy nền được làm gì (`permission_mode`, `allowed_tools`).** Phiên `claude -p` không có
 ai bấm duyệt, nên lệnh ngoài danh sách cho phép sẽ bị từ chối. Agent ghi lệnh bị từ chối vào
-bàn giao để bạn thấy. Khi thiết lập office, danh sách được sinh từ câu trả lời và công cụ dò
-được:
+bàn giao để bạn thấy. Khi thiết lập office (`a`/`e`), danh sách được chọn ở **panel công cụ**:
+panel liệt kê tool của Claude Code, lệnh shell (lệnh an toàn, lệnh build/test, mọi CLI dò được) và
+MCP server đang dùng được; các mục gợi ý được tích sẵn. Gợi ý gồm:
 
 - đọc và sửa file trong thư mục làm việc, các lệnh `git`, `ls`, `cat`, `grep`, `rg`…;
 - lệnh build và test đã khai, ví dụ `dotnet`, `npm`;
 - `glab`/`gh` theo nơi đặt repo, client DB nếu có khai database;
 - MCP chỉ mục code, tài liệu, GitLab/GitHub, Jira (nếu bật), DB (nếu bật).
 
-Mặc định **không** cho phép `docker`, `kubectl`, trình duyệt hay Google Drive. Thêm ở mục
-"Quyền thêm" trong màn thiết lập (`e`), ví dụ `Bash(make:*)`.
+Gợi ý **không** gồm `docker`, `kubectl`, trình duyệt hay Google Drive: các mục này hiện trên panel
+nhưng chưa tích, muốn cho phép thì tích. Sửa office (`e`) giữ nguyên dấu tích đã lưu; mục đã lưu mà
+máy không còn dò thấy vẫn hiện (đã tích). Mục không có trên panel thì gõ vào ô "Quyền thêm"
+(`extra_tools`), ví dụ `Bash(make:*)`; mục này luôn được cộng vào `allowed_tools`.
 
 Các chế độ quyền:
 

@@ -147,7 +147,21 @@
     width: 5;
 }
 
-#add-repo, #detect {
+#add-repo, #detect, #tools-suggest {
+    margin-top: 1;
+}
+
+#tools-box {
+    height: auto;
+}
+
+#tools-status {
+    height: auto;
+}
+
+.tools-list {
+    height: auto;
+    max-height: 12;
     margin-top: 1;
 }
 

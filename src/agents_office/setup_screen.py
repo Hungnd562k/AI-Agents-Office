@@ -15,17 +15,22 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import (Button, Footer, Header, Input, Label, Select, Static, Switch,
-                             TextArea)
+from textual.widgets import (Button, Footer, Header, Input, Label, Select, SelectionList, Static,
+                             Switch, TextArea)
+from textual.widgets.selection_list import Selection
+from textual.worker import get_current_worker
 
 from agents_office.building import Building, load_building, slug
 from agents_office.discovery import Discovery, discover
-from agents_office.office_setup import (CICD_KINDS, CicdSpec, JiraSpec, OfficeAnswers, RepoSpec,
-                                        SetupResult, apply_setup, detect_project, key_taken,
-                                        load_config)
+from agents_office.office_setup import (CICD_KINDS, TOOL_GROUPS, CicdSpec, JiraSpec,
+                                        OfficeAnswers, RepoSpec, SetupResult, apply_setup,
+                                        detect_project, key_taken, load_config, tool_choices)
 
 SAVED = "(đã lưu, để trống = giữ nguyên)"
 PAT_HINT = "PAT, hoặc $TEN_BIEN để lấy từ biến môi trường"
+TOOL_GROUP_TITLES = {"builtin": "Tool của Claude Code", "shell": "Lệnh shell",
+                     "mcp": "MCP server"}
+SCANNING = "⏳ Đang dò công cụ…"
 
 
 class RepoRow(Horizontal):
@@ -60,7 +65,8 @@ def field(label: str, widget, hint: str = "") -> Vertical:
 
 
 class SetupScreen(Screen[SetupResult | None]):
-    """Form các câu hỏi. Submit → dò công cụ → ghi config/workflow/prompt."""
+    """Form các câu hỏi. Mở màn hình → dò công cụ (nền) → panel tích chọn công cụ.
+    Submit → ghi config/workflow/prompt (dùng lại kết quả dò nếu thư mục không đổi)."""
 
     BINDINGS = [
         Binding("ctrl+s", "submit", "Hình thành workflow"),
@@ -79,6 +85,9 @@ class SetupScreen(Screen[SetupResult | None]):
         self.initial = self.existing or self._guess(path)
         self.title = "Sửa thiết lập văn phòng" if self.existing else "Thêm văn phòng mới"
         self.sub_title = str(path)
+        self.found: Discovery | None = None             # kết quả dò công cụ gần nhất
+        self._scan_key: tuple[Path, bool] | None = None  # (path, use_claude) của lần dò đó
+        self._tools_loaded = False                      # panel công cụ đã có danh sách
 
     @staticmethod
     def _guess(path: Path) -> OfficeAnswers:
@@ -182,10 +191,23 @@ class SetupScreen(Screen[SetupResult | None]):
                     [("worktree git riêng (không đụng nhau)", "worktree"),
                      ("chung thư mục office", "none")],
                     value=a.isolation, allow_blank=False, id="isolation"))
-            yield field("Quyền thêm (mỗi dòng một mục)",
+            yield Label("Công cụ agent chạy nền được dùng", classes="q-label")
+            yield Static("Tích sẵn theo gợi ý từ stack/lệnh build-test/repo/Jira/DB. Skill dùng "
+                         "qua tool Skill; lệnh chỉ đọc (which, stat…) luôn được phép.",
+                         classes="q-hint")
+            with Vertical(id="tools-box"):
+                yield Static(SCANNING, id="tools-status")
+                for group in TOOL_GROUPS:
+                    sl: SelectionList[str] = SelectionList(id=f"tools-{group}",
+                                                           classes="tools-list")
+                    sl.border_title = TOOL_GROUP_TITLES[group]
+                    sl.display = False
+                    yield sl
+            yield Button("↺ Tích theo gợi ý", id="tools-suggest")
+            yield field("Quyền thêm, tự gõ (mỗi dòng một mục)",
                         TextArea(a.extra_tools, id="extra-tools"),
-                        "Đã tự cho phép: đọc/sửa file, git, lệnh build/test, MCP code/docs/Jira. "
-                        "Thêm vd: Bash(make:*), Bash(docker compose:*)")
+                        "Cho mục không có trong danh sách trên, vd: Bash(make:*), "
+                        "Bash(docker compose:*)")
 
             yield Static("7. Kết quả", classes="q-section")
             yield field("Ghi prompt chung của office vào", Select(
@@ -208,6 +230,84 @@ class SetupScreen(Screen[SetupResult | None]):
     def on_mount(self) -> None:
         self._sync_toggles()
         self.query_one("#project" if self.existing is None else "#name").focus()
+        self._start_scan(self.initial.path)
+
+    # ------------------------------------------------------ panel công cụ
+    def _start_scan(self, path: Path) -> None:
+        self.query_one("#tools-status", Static).update(Text(SCANNING, style="#d7d700"))
+        self._scan(Path(path).expanduser().resolve(), self.use_claude)
+
+    @work(thread=True, exclusive=True, group="tools-scan")
+    def _scan(self, path: Path, use_claude: bool) -> None:
+        try:
+            found = self.discover_fn(path, use_claude=use_claude)
+        except Exception as e:  # noqa: BLE001 — báo trên panel, submit sẽ dò lại
+            if not get_current_worker().is_cancelled:
+                self.app.call_from_thread(self._scan_failed, str(e))
+            return
+        if not get_current_worker().is_cancelled:
+            self.app.call_from_thread(self._scanned, (path, use_claude), found)
+
+    def _scan_failed(self, message: str) -> None:
+        self.query_one("#tools-status", Static).update(
+            Text(f"✗ Không dò được công cụ: {message}", style="#e04848"))
+
+    def _scanned(self, key: tuple[Path, bool], found: Discovery) -> None:
+        self.found, self._scan_key = found, key
+        if self._tools_loaded:      # dò lại: giữ dấu tích của mục cũ, mục mới theo gợi ý
+            self._fill_tools(self._ticked(), self._shown())
+        elif self.initial.allowed_tools is not None:   # sửa office: theo cấu hình đã lưu
+            self._fill_tools(self.initial.allowed_tools, None)
+        else:                                          # thêm office: theo gợi ý
+            self._fill_tools([], set())
+
+    def _lists(self) -> list[SelectionList[str]]:
+        return [self.query_one(f"#tools-{g}", SelectionList) for g in TOOL_GROUPS]
+
+    def _shown(self) -> set[str]:
+        return {sl.get_option_at_index(i).value for sl in self._lists()
+                for i in range(sl.option_count)}
+
+    def _ticked(self) -> list[str]:
+        """Giá trị đã tích, theo thứ tự hiện trên panel."""
+        out = []
+        for sl in self._lists():
+            chosen = set(sl.selected)
+            out += [v for i in range(sl.option_count)
+                    if (v := sl.get_option_at_index(i).value) in chosen]
+        return out
+
+    def _fill_tools(self, ticked: list[str], known: set[str] | None) -> None:
+        """Nạp lại panel. Mục trong `known` (None = mọi mục) tích theo `ticked`, còn lại theo
+        gợi ý. Mục đã tích mà không còn dò thấy vẫn hiện để không âm thầm mất quyền."""
+        assert self.found is not None
+        choices = tool_choices(self.answers(), self.found, selected=ticked)
+        chosen = set(ticked)
+        for group, sl in zip(TOOL_GROUPS, self._lists()):
+            items = [c for c in choices if c.group == group]
+            sl.clear_options()
+            sl.add_options([Selection(Text(c.label), c.value,
+                                      c.value in chosen if known is None or c.value in known
+                                      else c.suggested) for c in items])
+            sl.display = bool(items)
+        self._tools_loaded = True
+        self._update_tools_status()
+
+    def _update_tools_status(self) -> None:
+        n, k = len(self._shown()), len(self._ticked())
+        self.query_one("#tools-status", Static).update(
+            Text(f"{n} công cụ · đã tích {k}", style="grey70"))
+
+    @on(SelectionList.SelectedChanged, ".tools-list")
+    def tools_changed(self) -> None:
+        self._update_tools_status()
+
+    @on(Button.Pressed, "#tools-suggest")
+    def tick_suggested(self) -> None:
+        if self.found is None:
+            self.app.notify("Chưa dò xong công cụ", severity="warning")
+            return
+        self._fill_tools(self._ticked(), set())
 
     # --------------------------------------------------------------- helpers
     def _val(self, wid: str) -> str:
@@ -245,6 +345,7 @@ class SetupScreen(Screen[SetupResult | None]):
                 self.query_one("#repos").mount(RepoRow(r))
         self.app.notify(f"Stack: {', '.join(info.stack) or 'không rõ'} · "
                         f"{len(info.repos)} git remote", timeout=4)
+        self._start_scan(path)
 
     def answers(self) -> OfficeAnswers:
         old = self.existing
@@ -272,7 +373,8 @@ class SetupScreen(Screen[SetupResult | None]):
             overwrite_roster=self.query_one("#overwrite", Switch).value,
             auto_dispatch=self.query_one("#auto", Switch).value,
             permission_mode=self._val("perm"), isolation=self._val("isolation"),
-            extra_tools=self._val("extra-tools").strip())
+            extra_tools=self._val("extra-tools").strip(),
+            allowed_tools=self._ticked() if self._tools_loaded else self.initial.allowed_tools)
 
     # --------------------------------------------------------------- actions
     @on(Button.Pressed, "#cancel")
@@ -292,12 +394,15 @@ class SetupScreen(Screen[SetupResult | None]):
             return
         box.update(Text("⏳ Đang dò công cụ trên máy và hình thành workflow…", style="#d7d700"))
         self.query_one("#submit", Button).disabled = True
-        self._run(a, self.query_one("#use-claude", Switch).value)
+        use_claude = self.query_one("#use-claude", Switch).value
+        found = self.found if self._scan_key == (a.path, use_claude) else None
+        self._run(a, use_claude, found)
 
     @work(thread=True, exclusive=True)
-    def _run(self, a: OfficeAnswers, use_claude: bool) -> None:
+    def _run(self, a: OfficeAnswers, use_claude: bool, found: Discovery | None = None) -> None:
         try:
-            found = self.discover_fn(a.path, use_claude=use_claude)
+            if found is None:   # chưa dò, hoặc đã đổi thư mục / cách dò MCP
+                found = self.discover_fn(a.path, use_claude=use_claude)
             result = apply_setup(a, found, self.building.source)
         except Exception as e:  # noqa: BLE001 — hiện lỗi trên form, không làm sập app
             self.app.call_from_thread(self._failed, str(e))

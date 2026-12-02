@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from textual.widgets import Input, Switch, TextArea
+from textual.widgets import Button, Input, SelectionList, Switch, TextArea
 
 from agents_office import cli, launch
 from agents_office.building import load_building
@@ -353,3 +353,85 @@ async def test_edit_office_prefills_saved_answers(root):
         assert screen.query_one("#jira-pat", Input).value == ""
         assert "đã lưu" in screen.query_one("#jira-pat", Input).placeholder
         assert screen.answers().jira.token_ref == "secret:cd-nova/jira"
+
+
+def _ticks(screen) -> dict[str, bool]:
+    out = {}
+    for sl in screen.query(".tools-list").results(SelectionList):
+        chosen = set(sl.selected)
+        for i in range(sl.option_count):
+            v = sl.get_option_at_index(i).value
+            out[v] = v in chosen
+    return out
+
+
+async def test_add_office_tools_panel_ticks_suggestions(tmp_path):
+    root = Path.cwd()
+    (root / "pyproject.toml").write_text("")
+    calls = []
+
+    def counting(path, use_claude=True):
+        calls.append(path)
+        return RICH
+
+    app = BuildingApp(setup_options={"discover_fn": counting, "use_claude": False})
+    async with app.run_test(size=(150, 60)) as pilot:
+        await pilot.press("a")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, SetupScreen) and len(calls) == 1
+        ticks = _ticks(screen)
+        for on in ("Read", "Bash(git:*)", "Bash(pytest:*)", "mcp__codegraph"):
+            assert ticks[on] is True
+        for off in ("WebFetch", "Bash(docker:*)", "Bash(glab:*)", "mcp__claude-in-chrome"):
+            assert ticks[off] is False
+        assert "đã tích" in str(screen.query_one("#tools-status").render())
+
+        screen.query_one("#tools-mcp", SelectionList).deselect("mcp__codegraph")
+        screen.query_one("#tools-shell", SelectionList).select("Bash(docker:*)")
+        screen.query_one("#name", Input).value = "Văn phòng thử"
+        screen.query_one("#project", TextArea).text = "Làm tool nội bộ"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, SetupResultScreen)
+    assert len(calls) == 1                     # submit dùng lại kết quả dò lúc mở màn hình
+    allowed = load_config(root).allowed_tools
+    assert "mcp__codegraph" not in allowed and "Bash(docker:*)" in allowed
+    assert "Bash(git:*)" in allowed
+
+
+async def test_edit_office_tools_panel_keeps_saved_choice(root):
+    a = full_answers(root)
+    a.allowed_tools = ["Read", "Bash(git:*)", "mcp__navisoft_jira", "mcp__old"]
+    apply_setup(a, RICH)
+    app = BuildingApp(setup_options={"discover_fn": fake_discover, "use_claude": False})
+    async with app.run_test(size=(150, 60)) as pilot:
+        await pilot.pause()
+        await pilot.press("e")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, SetupScreen)
+        ticks = _ticks(screen)
+        assert ticks["mcp__navisoft_jira"] and ticks["mcp__old"] and ticks["Bash(git:*)"]
+        assert not ticks["mcp__codegraph"] and not ticks["Edit"]
+        assert screen.answers().allowed_tools == ["Read", "Bash(git:*)", "mcp__navisoft_jira",
+                                                  "mcp__old"]
+
+        screen.query_one("#tools-suggest", Button).press()
+        await pilot.pause()
+        ticks = _ticks(screen)
+        assert ticks["mcp__codegraph"] and ticks["Edit"] and ticks["Bash(dotnet:*)"]
+        assert not ticks["mcp__old"] and not ticks["Bash(docker:*)"]
+
+        for sl in screen.query(".tools-list").results(SelectionList):
+            sl.deselect_all()
+        screen.query_one("#name", Input).value = "CD NOVA 2"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SetupScreen)
+        assert "ít nhất một công cụ" in str(screen.query_one("#errors").render())
+    assert load_config(root).name == "CD NOVA"   # không ghi file khi lỗi
