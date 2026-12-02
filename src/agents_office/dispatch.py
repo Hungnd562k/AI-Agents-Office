@@ -354,7 +354,7 @@ def stage_prompt(t: Ticket, stage: Stage, task: str, qc: bool) -> str:
     rules = " ".join(r for r in (STAGE_RULES.get(stage.key), FRUGAL_RULES) if r)
     return (f"Bạn được giao bước «{stage.label}» của ticket {t.key}: {task}.\n"
             f"Yêu cầu, quyết định đã chốt và bàn giao của các bước trước nằm ở phần "
-            f"\"# Ticket {t.key}\" cuối system prompt. Chỉ làm phần việc của vai trò bạn ở "
+            f"\"# Ticket {t.key}\" ở trên. Chỉ làm phần việc của vai trò bạn ở "
             f"bước này, làm trong thư mục hiện tại.\n"
             f"{rules}\n"
             f"Xong thì gọi {report}: summary là bàn giao cho bước sau (commit SHA, file đã sửa, "

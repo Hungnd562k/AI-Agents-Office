@@ -214,6 +214,7 @@ def test_launch_plan_wires_hooks_mcp_and_prompt(log):
 
     server = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["office"]
     assert server["args"] == ["-m", "agents_office", "mcp"]
+    assert server["alwaysLoad"] is True  # tool office không bị hoãn sau ToolSearch
     assert server["env"][hooks.ENV_AGENT] == BE and server["env"][hooks.ENV_TICKET] == "T-1"
 
     prompt = argv[argv.index("--append-system-prompt") + 1]
@@ -225,7 +226,8 @@ def test_launch_plan_wires_hooks_mcp_and_prompt(log):
 
 def test_launch_print_mode_and_extra_args(log):
     argv = plan_for(log, prompt="sửa bug", extra=["--model", "sonnet"]).argv
-    assert argv[-3:] == ["--print", "--", "sửa bug"]
+    assert argv[-3:-1] == ["--print", "--"]
+    assert argv[-1].startswith("# Vai trò của bạn") and argv[-1].endswith("\nsửa bug")
     assert argv[argv.index("--model") + 1] == "sonnet"
 
 

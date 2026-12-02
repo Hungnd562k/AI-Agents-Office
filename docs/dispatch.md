@@ -92,6 +92,15 @@ phần khởi đầu còn khoảng 19k token:
   vì role `lead` mặc định là `opus`.
 - Effort mặc định `medium` (`--effort medium`). Để trống (`effort = ""`) thì Claude Code tự chọn,
   khi đó opus suy nghĩ nhiều hơn và tốn output hơn.
+- System prompt giống hệt nhau cho mọi agent và mọi bước của office: chỉ gồm `OFFICE.md`, luật
+  Bash và quy tắc chung. Phần riêng của agent (tên, vai trò, nhiệm vụ) và nội dung ticket (yêu
+  cầu, quyết định, bàn giao) nằm ở đầu prompt của lượt đầu. Lý do: prompt cache chỉ khớp tại
+  điểm đánh dấu cache, mà `--append-system-prompt` nằm chung **một** block với system prompt
+  của Claude Code, nên khác một ký tự là phải ghi lại cả block (~12k token). Cách này giúp phiên
+  sau cùng model, chạy trong vòng 5 phút, đọc lại khoảng 13k token từ cache thay vì ghi mới.
+  `agents-office launch` không có prompt (phiên tương tác) vẫn đặt mọi thứ trong system prompt.
+- MCP server `office` khai `alwaysLoad: true`: tool `report_*`/`ask_director` nằm sẵn trong
+  prompt, không bị hoãn sau ToolSearch, nên mỗi phiên đỡ một lượt chỉ để nạp tool.
 - Prompt cache TTL `5m` (`CLAUDE_CODE_PROMPT_CACHE_TTL`). Trên gói subscription, Claude Code mặc
   định dùng `1h`, mà ghi cache 1h đắt hơn. Agent chạy nền gọi API liên tục nên 5m là đủ. Chỉ khi
   agent chờ giám đốc quá 5 phút (`ask_director` blocking) thì lượt sau mới phải ghi lại cache.
@@ -108,8 +117,7 @@ phần khởi đầu còn khoảng 19k token:
 Phiên chạy nền không có ai duyệt lệnh hộ: lệnh ngoài `allowed_tools` bị chặn ngay và mất một
 lượt. Bộ điều phối giảm số lần bị chặn bằng các cách sau:
 
-- Thêm vào system prompt (ngay sau `OFFICE.md`, trước phần riêng của từng agent, để nằm trong
-  phần prompt cache dùng chung) danh sách lệnh Bash được phép và quy tắc viết lệnh: không dùng
+- Thêm vào system prompt (ngay sau `OFFICE.md`, nằm trong phần prompt cache dùng chung) danh sách lệnh Bash được phép và quy tắc viết lệnh: không dùng
   `$X`, `$(…)`, heredoc hay gán biến môi trường đứng trước lệnh; không ghi ra `/tmp`; dùng
   Read/Grep/Glob/Edit thay cho cat/grep/find/sed.
 - File tạm của agent để trong `.agent-tmp/` của worktree. Thư mục này được thêm vào

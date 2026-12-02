@@ -126,10 +126,16 @@ def test_launch_puts_brief_after_shared_prefix(office_root):
     t = EventLogOffice(log, roster=ROSTER).new_ticket("Sửa nút Lưu", description="Nút bị mờ")
     plan = launch.build_plan("dev1", t.key, log, roster=ROSTER, prompt="làm đi", stage="build",
                              allowed_tools=["Bash(dotnet:*)"], permission_mode="acceptEdits")
-    prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
-    assert prompt.startswith("# Office chung")
+    sp = plan.argv[plan.argv.index("--append-system-prompt") + 1]
+    assert sp.startswith("# Office chung")
+    # system prompt chỉ có phần chung → giống hệt nhau giữa các agent/bước (dùng chung cache)
+    assert "Bình" not in sp and t.key not in sp
+    other = launch.build_plan("test", t.key, log, roster=ROSTER, prompt="khác", stage="test",
+                              allowed_tools=["Bash(dotnet:*)"])
+    assert other.argv[other.argv.index("--append-system-prompt") + 1] == sp
+    prompt = plan.argv[-1]
     assert prompt.index("Bạn là Bình") < prompt.index(f"# Ticket {t.key}: Sửa nút Lưu")
-    assert "Nút bị mờ" in prompt
+    assert "Nút bị mờ" in prompt and prompt.endswith("\nlàm đi")
     allowed = plan.argv[plan.argv.index("--allowedTools") + 1]
     assert "mcp__office__report_done" in allowed and "Bash(dotnet:*)" in allowed
     assert plan.argv[plan.argv.index("--permission-mode") + 1] == "acceptEdits"
@@ -494,8 +500,10 @@ def test_lean_plan_cache_ttl_and_bash_rules_order(office_root):
                              project=office_root)
     assert plan.env[launch.ENV_CACHE_TTL] == "5m"
     sp = plan.argv[plan.argv.index("--append-system-prompt") + 1]
-    # phần chung của office (OFFICE.md, quy tắc Bash) đứng trước phần theo agent/ticket
-    assert sp.index("# Văn phòng X") < sp.index("# Gọi tool không bị chặn") < sp.index("T-1")
+    # phần chung của office (OFFICE.md, quy tắc Bash, quy tắc chung); phần theo agent/ticket
+    # nằm ở prompt
+    assert sp.index("# Văn phòng X") < sp.index("# Gọi tool không bị chặn") < sp.index("# Văn phòng AI")
+    assert "T-1" not in sp and "T-1" in plan.argv[-1]
     plain = launch.build_plan("test", "T-1", log, roster=ROSTER, prompt="x")
     assert launch.ENV_CACHE_TTL not in plain.env
     sp = plain.argv[plain.argv.index("--append-system-prompt") + 1]

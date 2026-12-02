@@ -138,8 +138,11 @@ def test_launch_without_ticket_plans_session_ticket(template, tmp_path):
     assert plan.env[hooks.ENV_SESSION_TICKET] == "1"
     assert plan.env[hooks.ENV_TICKET] == plan.ticket
     assert plan.env[ENV_ROSTER] == str(template.resolve())
-    prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
+    prompt = plan.argv[-1]  # phiên --print: phần riêng của agent nằm trong prompt
     assert "phiên làm việc tự do" in prompt and "Review code" in prompt
+    interactive = launch.build_plan("rev", None, tmp_path / "ev.jsonl", roster=roster)
+    sp = interactive.argv[interactive.argv.index("--append-system-prompt") + 1]
+    assert "phiên làm việc tự do" in sp and "Review code" in sp
 
 
 def test_launch_with_ticket_has_no_session(tmp_path):

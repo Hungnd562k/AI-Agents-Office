@@ -153,10 +153,11 @@ def test_build_plan_stream_json_only_for_print(tmp_path):
     argv = launch.build_plan("a5", "T-1", ev, prompt="làm việc").argv
     i = argv.index("--output-format")
     assert argv[i:i + 3] == ["--output-format", "stream-json", "--verbose"]
-    assert argv[-3:] == ["--print", "--", "làm việc"] and i < argv.index("--print")
+    assert argv[-3:-1] == ["--print", "--"] and argv[-1].endswith("\nlàm việc")
+    assert i < argv.index("--print")
     assert "--output-format" not in launch.build_plan("a5", "T-1", ev).argv
     plain = launch.build_plan("a5", "T-1", ev, prompt="x", stream_json=False).argv
-    assert "--output-format" not in plain and plain[-3:] == ["--print", "--", "x"]
+    assert "--output-format" not in plain and plain[-2] == "--" and plain[-1].endswith("\nx")
 
 
 def test_cli_launch_print_keeps_text_output(tmp_path, capsys):

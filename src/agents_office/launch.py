@@ -76,26 +76,35 @@ class LaunchPlan:
     office_doc: Path | None = None  # .office/OFFICE.md được đặt trước prompt theo role
 
 
-def role_prompt(agent: Agent, ticket: str, session: bool = False) -> str:
+def agent_prompt(agent: Agent, ticket: str, session: bool = False) -> str:
+    """Phần riêng của agent: tên, vai trò, nhiệm vụ, ticket."""
     r = agent.role
     duties = "\n".join(f"- {d}" for d in r.duties)
     work = (f"đang trong một phiên làm việc tự do (mã {ticket}), không gắn ticket cụ thể; "
             f"yêu cầu đến từ người dùng trong phiên" if session
             else f"đang làm ticket {ticket}")
+    qc = f"\n{QC_LINE}" if r.key in QC_ROLES else ""
     return f"""\
-# Văn phòng AI Agents
+# Vai trò của bạn
 
 Bạn là {agent.name}, vai trò {r.title} ({r.label}), {work}.
-Giám đốc theo dõi trạng thái của bạn trên bảng điều khiển của văn phòng.
 
 ## Nhiệm vụ của vai trò
 {duties}
-Chỉ làm phần việc của vai trò này; việc thuộc vai trò khác thì ghi lại trong report_done.
+Chỉ làm phần việc của vai trò này; việc thuộc vai trò khác thì ghi lại trong report_done.{qc}
+"""
+
+
+def common_prompt() -> str:
+    """Quy tắc chung của mọi agent (giống hệt nhau giữa các phiên → nằm trong prompt cache)."""
+    return f"""\
+# Văn phòng AI Agents
+
+Giám đốc theo dõi trạng thái của bạn trên bảng điều khiển của văn phòng.
 
 ## Báo cáo (tool của MCP server "office")
 - Bắt đầu mỗi phần việc lớn: report_progress(task) với mô tả ngắn.
 - Xong phần việc: report_done(summary) kèm kết quả cụ thể (commit SHA, kết quả test…).
-{QC_LINE if r.key in QC_ROLES else ""}
 
 ## Khi logic code nhập nhằng: hỏi, không đoán
 Khi không rõ chủ ý người viết (bug hay cố ý, spec và code mâu thuẫn, xử lý biên/NULL/làm
@@ -118,6 +127,10 @@ cache còn hiệu lực), không gọi lặp ngắn hơn.
 - Không chạy `claude` lồng bên trong, không mở subagent; chạy test bằng lệnh test của dự án,
   chỉ in phần tóm tắt/lỗi.
 """
+
+
+def role_prompt(agent: Agent, ticket: str, session: bool = False) -> str:
+    return agent_prompt(agent, ticket, session) + "\n" + common_prompt()
 
 
 QC_ROLES = ("qc", "tester", "reviewer")
@@ -304,14 +317,24 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     from agents_office.office_setup import PROMPT_NAME, launch_env
     office_dir = events_path.parent
     doc = office_dir / PROMPT_NAME
-    system_prompt = role_prompt(agent, ticket, session=session is not None)
+    # Prompt cache chỉ khớp theo điểm đánh dấu: cả phần --append-system-prompt nằm trong MỘT
+    # block với system prompt của Claude Code, khác một ký tự là ghi lại cả block. Vì vậy với
+    # phiên có prompt (--print), system prompt chỉ gồm phần chung của office (OFFICE.md, luật
+    # Bash, quy tắc chung) → giống hệt nhau giữa mọi agent/bước, dùng chung cache. Phần riêng
+    # của agent và nội dung ticket đi vào prompt của lượt đầu.
+    brief = None if session else ticket_brief(events_path, ticket, roster)
+    personal = agent_prompt(agent, ticket, session=session is not None)
+    if prompt:
+        system_prompt = common_prompt()
+        prompt = "\n".join([personal, *([brief, ""] if brief else []), prompt])
+    else:
+        system_prompt = personal + "\n" + common_prompt()
+        if brief:
+            system_prompt += "\n" + brief + "\n"
     if allowed_tools is not None:  # phiên của bộ điều phối: chỉ các lệnh trong allowed_tools
         system_prompt = bash_rules(allowed_tools) + "\n" + system_prompt
     if doc.is_file():
         system_prompt = doc.read_text(encoding="utf-8").rstrip() + "\n\n" + system_prompt
-    brief = None if session else ticket_brief(events_path, ticket, roster)
-    if brief:  # đặt cuối cùng: phần đổi theo ticket không làm hỏng tiền tố cache
-        system_prompt += "\n" + brief + "\n"
     secret_env = launch_env(office_dir)
     env.update({k: v for k, v in secret_env.items() if not k.endswith("_TOKEN")
                 and k not in ("GITLAB_TOKEN", "GH_TOKEN", "JIRA_API_TOKEN")})
@@ -326,8 +349,11 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
                 # phiên --print lấy usage qua stream-json, xem dispatch.run_agent)
                 "statusLine": {"type": "command",
                                "command": shlex.join(_office_cmd("statusline"))}}
+    # alwaysLoad: tool report_*/ask_director luôn nằm sẵn trong prompt, không bị hoãn sau
+    # ToolSearch (mỗi phiên đỡ một lượt chỉ để nạp tool).
     mcp = {"mcpServers": {"office": {"command": sys.executable,
-                                     "args": ["-m", "agents_office", "mcp"], "env": env}}}
+                                     "args": ["-m", "agents_office", "mcp"], "env": env,
+                                     "alwaysLoad": True}}}
 
     mcp_args = [json.dumps(mcp, ensure_ascii=False)]
     lean_args: list[str] = []
