@@ -42,6 +42,7 @@ Agent id và stage lấy theo đội hình đang dùng (`agents-office roster` �
 | `handoff` | `ticket`, `agent`, `summary` | `stage`, `kind` (`done`/`qc_pass`/`qc_fail`) | Agent bàn giao kết quả; bước sau đọc trong prompt (`report_done`/`report_qc` ghi) |
 | `ticket_done` | `ticket` | `reason` | Đóng ticket ngay (dùng cho ticket theo phiên); cảnh báo nếu còn câu hỏi mở |
 | `log` | `message` | `agent` | Một dòng tự do trong log hoạt động |
+| `session` | `agent`, `session` | `ticket`, `stage`, `transcript`, `cwd`, `phase` (`start`/`end`) | Hook SessionStart/SessionEnd nối phiên Claude Code với agent/ticket. Không đổi trạng thái, chỉ dùng cho `agents-office metrics` |
 
 App **không tự áp luật**, chỉ hiển thị đúng những gì được ghi. Ví dụ: không tự chặn QC
 quá 2 vòng (agent phải ghi `ticket_blocked`). Riêng trường hợp đóng/chuyển stage khi

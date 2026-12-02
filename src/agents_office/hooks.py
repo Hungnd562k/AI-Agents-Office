@@ -90,6 +90,14 @@ def run(stdin: TextIO = sys.stdin, env: dict[str, str] | None = None) -> int:
             if env.get(ENV_TICKET):
                 fields["ticket"] = env[ENV_TICKET]
         path = Path(env.get(events.ENV_PATH) or events.DEFAULT_PATH)
+        if hook.get("hook_event_name") in ("SessionStart", "SessionEnd") and hook.get("session_id"):
+            link = {k: v for k, v in (("ticket", env.get(ENV_TICKET)), ("stage", env.get(ENV_STAGE)),
+                                      ("transcript", hook.get("transcript_path")),
+                                      ("cwd", hook.get("cwd"))) if v}
+            events.append_event(path, "session", by=f"hook:{hook['hook_event_name']}", agent=agent,
+                                session=str(hook["session_id"]),
+                                phase="start" if hook["hook_event_name"] == "SessionStart" else "end",
+                                **link)
         if (hook.get("hook_event_name") == "SessionEnd" and env.get(ENV_SESSION_TICKET) == "1"
                 and env.get(ENV_TICKET)):
             events.append_event(path, "ticket_done", by="hook:SessionEnd",

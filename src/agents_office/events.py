@@ -46,6 +46,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "handoff": ("ticket", "agent", "summary"),
     "ticket_done": ("ticket",),
     "log": ("message",),
+    # nối một phiên Claude Code với agent/ticket; số liệu đọc từ transcript (xem metrics.py)
+    "session": ("agent", "session"),
 }
 
 
@@ -496,6 +498,9 @@ class EventLogOffice:
         t.state = "blocked"
         reason = f": {escape(str(e['reason']))}" if e.get("reason") else ""
         return f"[b red]{escape(t.key)}[/] [red]BLOCKED[/]{reason}"
+
+    def _on_session(self, e: dict[str, Any]) -> None:
+        return None  # chỉ dùng cho số liệu, không đổi trạng thái office
 
     def _on_log(self, e: dict[str, Any]) -> str:
         who = ""

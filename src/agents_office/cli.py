@@ -174,6 +174,79 @@ def cmd_usage(args) -> int:
     return 0
 
 
+def cmd_metrics(args) -> int:
+    from agents_office import metrics
+    try:
+        b = load_building(args.building)
+    except BuildingError as e:
+        print(f"lỗi: {e}", file=sys.stderr)
+        return 1
+    offices = metrics.offices_for(b)
+    if args.office:
+        offices = [o for o in offices if o.key == args.office]
+        if not offices:
+            print(f"lỗi: không có office '{args.office}'", file=sys.stderr)
+            return 1
+    if not offices:
+        print("chưa có office nào: agents-office building add PATH", file=sys.stderr)
+        return 1
+    per_office: list[tuple] = []
+    every = []
+    total_out = metrics.Outcomes()
+    for o in offices:
+        records, outcomes = metrics.collect(o)
+        records = metrics.since_filter(records, args.days)
+        every += records
+        total_out.add(outcomes)
+        per_office.append((o, records, outcomes))
+    if args.json:
+        out = {"offices": {}, "global": None}
+        for o, records, outcomes in per_office:
+            s = metrics.Summary(o.key)
+            for r in records:
+                s.add(r)
+            s.outcomes = outcomes
+            out["offices"][o.key] = {
+                "summary": s.to_json(),
+                "groups": [g.to_json() for g in metrics.summarize(records, args.by)]}
+        g = metrics.Summary("global")
+        for r in every:
+            g.add(r)
+        g.outcomes = total_out
+        out["global"] = g.to_json()
+        print(json.dumps(out, ensure_ascii=False, indent=1, default=str))
+        return 0
+    span = f"{args.days} ngày gần nhất" if args.days else "toàn bộ"
+    print(f"Hiệu quả phiên làm việc · {b.name} · {span} · nhóm theo {args.by}\n")
+    for o, records, outcomes in per_office:
+        print(f"■ {o.name} ({o.key})")
+        print("  " + metrics.HEADER)
+        groups = metrics.summarize(records, args.by) if args.by != "office" else []
+        for g in groups:
+            print("  " + metrics.format_row(g))
+        s = metrics.Summary("cộng" if groups else o.key)
+        for r in records:
+            s.add(r)
+        s.outcomes = outcomes
+        print("  " + metrics.format_row(s))
+        print(metrics.format_outcomes(s))
+        print()
+    # luôn có khối toàn tòa nhà (cộng mọi office)
+    g = metrics.Summary("TOÀN TÒA NHÀ")
+    for r in every:
+        g.add(r)
+    g.outcomes = total_out
+    print("■ Toàn tòa nhà")
+    print("  " + metrics.HEADER)
+    print("  " + metrics.format_row(g))
+    print(metrics.format_outcomes(g))
+    if g.models:
+        print("  model: " + ", ".join(f"{m} ×{n}" for m, n in g.models.most_common()))
+    print()
+    print(metrics.LEGEND)
+    return 0
+
+
 def cmd_mcp(args) -> int:
     from agents_office import mcp_server
     mcp_server.main()
@@ -476,6 +549,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true",
                     help="thay statusLine đang có bằng agents-office")
     sp.set_defaults(func=cmd_usage)
+
+    sp = sub.add_parser("metrics", help="số liệu hiệu quả từng phiên, theo office và toàn tòa nhà")
+    sp.add_argument("--office", help="chỉ một office (key trong tòa nhà)")
+    sp.add_argument("--by", choices=("office", "agent", "stage", "ticket", "day", "session"),
+                    default="agent", help="nhóm trong mỗi office (mặc định: agent)")
+    sp.add_argument("--days", type=int, help="chỉ phiên bắt đầu trong N ngày gần nhất")
+    sp.add_argument("--json", action="store_true", help="xuất JSON")
+    sp.set_defaults(func=cmd_metrics)
 
     sp = sub.add_parser("mcp", help="(Claude Code gọi) chạy MCP server office qua stdio")
     sp.set_defaults(func=cmd_mcp)

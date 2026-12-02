@@ -129,6 +129,34 @@ bằng `agents-office usage`. Tool không đọc credential và không gọi API
 Panel ghi `cập nhật HH:MM`; khi dữ liệu cũ hơn 15 phút (không agent nào chạy) thì chuyển màu mờ,
 subtitle thành `cũ · HH:MM`. Chưa có file thì panel hiện 2 dòng mờ hướng dẫn cách có dữ liệu.
 
+## Số liệu hiệu quả từng phiên
+
+`agents-office metrics` đo từng phiên làm việc của agent, gom theo office và cộng cho cả tòa
+nhà (mọi office trong `building.toml`, cộng office ở thư mục hiện tại nếu chưa có trong đó):
+
+```bash
+agents-office metrics                    # mỗi office nhóm theo agent + khối toàn tòa nhà
+agents-office metrics --by stage         # office | agent | stage | ticket | day | session
+agents-office metrics --office ai-agents-office --days 7
+agents-office metrics --json             # cho script/dashboard
+```
+
+| Chỉ số | Ý nghĩa |
+| --- | --- |
+| chi phí, $/phiên | USD theo giá API do chính Claude Code tính (`cost-state` cuối transcript). `*` nghĩa là có phiên chưa có số (đang chạy hoặc bị kill) |
+| token, cache | Tổng token, tỉ lệ đọc từ cache (cao = rẻ) |
+| khởi đầu | Context của lần gọi API đầu: system prompt, tool, MCP. Phiên gọn làm số này giảm |
+| tool, lỗi, từ chối | Số lần gọi tool, tỉ lệ lỗi, số lần bị chặn quyền (nên thêm vào `allowed_tools`) |
+| thời gian, ±dòng | Tổng thời gian phiên, số dòng code thêm/xóa |
+| ticket xong, $/ticket xong | Ticket đã xong trên tổng số, chi phí trung bình cho mỗi ticket xong |
+| QC đạt lần đầu, trả lại, câu hỏi | Chất lượng: QC PASS ngay lần đầu, số lần bị trả về stage trước, số câu hỏi giám đốc |
+
+Hook `SessionStart`/`SessionEnd` ghi event `session` để nối phiên Claude Code với agent, ticket
+và stage. Số liệu đọc từ transcript trong `~/.claude/projects/` (`$CLAUDE_CONFIG_DIR`), nên lệnh
+chỉ đọc chứ không ghi gì. Lượt chạy của bộ điều phối từ trước khi có event này được dò lại từ
+`.office/runs/` theo thư mục làm việc và giờ bắt đầu. Transcript đã bị xóa thì phiên đó vẫn được
+đếm nhưng không có token/chi phí.
+
 ## Cấu trúc
 
 ```
