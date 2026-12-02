@@ -18,9 +18,10 @@ from agents_office.discovery import Discovery, Tool, categorize
 from agents_office.dispatch import DispatchConfig, Dispatcher, RunStore
 from agents_office.events import EventLogOffice, append_event
 from agents_office.models import Role, Stage
-from agents_office.office_setup import (OfficeAnswers, RepoSpec, JiraSpec, command_heads,
-                                        default_allowed_tools, dump_config, load_config,
-                                        mcp_tool_prefix)
+from agents_office.office_setup import (BUILTIN_TOOLS, OfficeAnswers, RepoSpec, JiraSpec,
+                                        command_heads, default_allowed_tools, dump_config,
+                                        final_allowed_tools, load_config, mcp_tool_prefix,
+                                        suggested_tools, tool_choices)
 from agents_office.roster import Roster
 from agents_office.widgets import NewTicketScreen
 
@@ -298,6 +299,74 @@ def test_default_allowed_tools(tmp_path):
     assert command_heads("(cd api && dotnet build) ; npm test | tee x") == \
         ["cd", "dotnet", "npm", "tee"]
     assert mcp_tool_prefix("rag-docs") == "mcp__rag-docs"
+
+
+def _tool_case(tmp_path):
+    d = Discovery(cli=[Tool("cli", n, detail="Docker" if n == "docker" else "",
+                            categories=categorize(n)) for n in ("glab", "docker", "gh", "which")],
+                  mcp=[Tool("mcp", n, detail="stdio", status=s, categories=categorize(n))
+                       for n, s in (("navisoft_jira", "connected"), ("codegraph", "configured"),
+                                    ("claude.ai Google Drive", "connected"),
+                                    ("claude-in-chrome", "connected"), ("broken", "failed"))])
+    a = OfficeAnswers(path=tmp_path, name="X", project="p",
+                      repos=[RepoSpec("https://gitlab.com/x/api.git")],
+                      jira=JiraSpec("https://x.atlassian.net"),
+                      build_cmd="(cd api && dotnet build)", test_cmd="dotnet test",
+                      extra_tools="Bash(make:*)")
+    return a, d
+
+
+def test_tool_choices_and_suggestions(tmp_path):
+    a, d = _tool_case(tmp_path)
+    sug = suggested_tools(a, d)
+    assert sug == [t for t in default_allowed_tools(a, d) if t != "Bash(make:*)"]
+    choices = tool_choices(a, d)
+    by = {c.value: c for c in choices}
+    assert [c.group for c in choices] == sorted((c.group for c in choices),
+                                                key=("builtin", "shell", "mcp").index)
+    assert [c.value for c in choices if c.group == "builtin"] == list(BUILTIN_TOOLS)
+    assert len(by) == len(choices)                      # không trùng
+    readonly = {f"Bash({c}:*)" for c in dispatch.READONLY_SHELL}   # luôn được phép, không hiện
+    assert {c.value for c in choices if c.suggested} == set(sug) - readonly
+    for shown_not_suggested in ("Bash(docker:*)", "Bash(gh:*)", "mcp__claude_ai_Google_Drive",
+                                "mcp__claude-in-chrome", "WebFetch"):
+        assert by[shown_not_suggested].suggested is False
+    assert by["Bash(docker:*)"].label == "docker — Docker"
+    assert by["mcp__codegraph"].label == "codegraph (stdio · configured)"
+    assert by["Bash(dotnet:*)"].suggested and by["Bash(git:*)"].suggested
+    for absent in ("Bash(which:*)", "mcp__broken", "Bash(make:*)"):  # chỉ đọc / failed / extras
+        assert absent not in by
+    shell = [c.value for c in choices if c.group == "shell"]
+    assert shell[:3] == ["Bash(git:*)", "Bash(ls:*)", "Bash(cat:*)"]
+    assert shell[-4:] == ["Bash(docker:*)", "Bash(dotnet:*)", "Bash(gh:*)", "Bash(glab:*)"]
+
+    kept = tool_choices(a, d, selected=["mcp__old", "Read", "Bash(make:*)"])
+    old = [c for c in kept if c.value == "mcp__old"]
+    assert len(old) == 1 and old[0].group == "mcp" and not old[0].suggested
+    assert kept[-1].value == "mcp__old" and "Bash(make:*)" not in {c.value for c in kept}
+
+
+def test_final_allowed_tools_and_round_trip(tmp_path):
+    a, d = _tool_case(tmp_path)
+    assert final_allowed_tools(a, d) == default_allowed_tools(a, d)     # chưa chọn → gợi ý
+    a.allowed_tools = [t for t in suggested_tools(a, d) if t != "Bash(rg:*)"] + ["Bash(docker:*)"]
+    final = final_allowed_tools(a, d)
+    assert "Bash(rg:*)" not in final and "Bash(docker:*)" in final
+    assert final[-1] == "Bash(make:*)"
+    (tmp_path / ".office").mkdir()
+    (tmp_path / ".office" / "office.toml").write_text(dump_config(a, final))
+    again = load_config(tmp_path)
+    assert again.allowed_tools == a.allowed_tools and "Bash(make:*)" not in again.allowed_tools
+    assert final_allowed_tools(again, d) == final
+
+    text = dump_config(a, final).split("allowed_tools = ")[0]   # config cũ: không có khóa
+    (tmp_path / ".office" / "office.toml").write_text(text)
+    assert load_config(tmp_path).allowed_tools is None
+
+    a.allowed_tools = []
+    assert "Chọn ít nhất một công cụ" in " ".join(a.validate())
+    a.allowed_tools = None
+    assert not any("công cụ" in e for e in a.validate())
 
 
 def test_dispatch_config_round_trip(tmp_path):

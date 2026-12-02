@@ -17,13 +17,14 @@ import os
 import re
 import subprocess
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from agents_office.building import (Building, OfficeEntry, default_building_path, load_building,
                                     save_building, slug)
-from agents_office.discovery import Discovery, Tool
+from agents_office.discovery import CLI_TOOLS, Discovery, Tool
 from agents_office.models import Role, Stage
 from agents_office.roster import DEFAULT_ROSTER_PATH, Roster
 
@@ -91,6 +92,7 @@ class OfficeAnswers:
     permission_mode: str = "acceptEdits"  # quyền của agent chạy nền (không ai bấm duyệt)
     isolation: str = "worktree"         # mỗi ticket một worktree riêng
     extra_tools: str = ""               # quyền thêm, mỗi dòng một mục (vd Bash(make:*))
+    allowed_tools: list[str] | None = None  # tích ở panel công cụ; None = chưa chọn → gợi ý
 
     def __post_init__(self) -> None:
         self.path = Path(self.path).expanduser().resolve()
@@ -119,6 +121,8 @@ class OfficeAnswers:
             errors.append(f"Cách cô lập phải là {' / '.join(ISOLATIONS)}")
         if not 1 <= self.dev_count <= 4:
             errors.append("Số DEV từ 1 đến 4")
+        if self.allowed_tools is not None and not self.allowed_tools:
+            errors.append("Chọn ít nhất một công cụ cho agent chạy nền")
         return errors
 
 
@@ -304,7 +308,7 @@ def dump_config(a: OfficeAnswers, allowed_tools: list[str] | None = None) -> str
               "[dispatch]", f"auto = {str(a.auto_dispatch).lower()}",
               f"permission_mode = {t(a.permission_mode)}", f"isolation = {t(a.isolation)}",
               f"extra_tools = {arr(extra_tool_list(a))}",
-              "# Sinh từ công cụ dò được; sửa extra_tools thay vì sửa dòng này.",
+              "# Chọn ở panel công cụ (phím e); mục tự gõ để ở extra_tools.",
               f"allowed_tools = {arr(allowed_tools or [])}"]
     return "\n".join(lines) + "\n"
 
@@ -320,6 +324,9 @@ def load_config(path: Path) -> OfficeAnswers | None:
     jira = d.get("jira")
     cicd = d.get("cicd")
     dp = d.get("dispatch", {})
+    extras = set(dp.get("extra_tools", []))
+    allowed = ([x for x in dp["allowed_tools"] if x not in extras]
+               if isinstance(dp.get("allowed_tools"), list) else None)
     return OfficeAnswers(
         path=Path(o.get("path") or path), name=o.get("name", ""), project=o.get("project", ""),
         key=o.get("key", ""),
@@ -337,7 +344,7 @@ def load_config(path: Path) -> OfficeAnswers | None:
         auto_dispatch=bool(dp.get("auto", True)),
         permission_mode=dp.get("permission_mode", "acceptEdits"),
         isolation=dp.get("isolation", "worktree"),
-        extra_tools="\n".join(dp.get("extra_tools", [])))
+        extra_tools="\n".join(dp.get("extra_tools", [])), allowed_tools=allowed)
 
 
 def launch_env(office_dir: Path, environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -468,6 +475,66 @@ def default_allowed_tools(a: OfficeAnswers, d: Discovery) -> list[str]:
                 and "google" not in t.name.lower():
             tools.append(mcp_tool_prefix(t.name))
     return list(dict.fromkeys([*tools, *extra_tool_list(a)]))
+
+
+# ======================================================= panel chọn công cụ
+BUILTIN_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit", "TodoWrite", "Skill",
+                 "WebFetch", "WebSearch")
+TOOL_GROUPS = ("builtin", "shell", "mcp")
+
+
+@dataclass(frozen=True)
+class ToolChoice:
+    value: str        # "Read" | "Bash(git:*)" | "mcp__codegraph"
+    label: str        # "Read" | "git — Git" | "codegraph (stdio · connected)"
+    group: str        # "builtin" | "shell" | "mcp"
+    suggested: bool
+
+
+def tool_group(value: str) -> str:
+    return "shell" if value.startswith("Bash(") else "mcp" if value.startswith("mcp__") \
+        else "builtin"
+
+
+def suggested_tools(a: OfficeAnswers, d: Discovery) -> list[str]:
+    """Công cụ tích sẵn ở panel: quyền mặc định, không gồm mục tự gõ ở extra_tools."""
+    extras = set(extra_tool_list(a))
+    return [t for t in default_allowed_tools(a, d) if t not in extras]
+
+
+def tool_choices(a: OfficeAnswers, d: Discovery,
+                 selected: Iterable[str] = ()) -> list[ToolChoice]:
+    """Ứng viên cho panel: built-in, lệnh shell (an toàn + build/test + CLI dò được), MCP dùng
+    được. Mục trong `selected` mà không còn dò thấy vẫn được giữ (không âm thầm mất quyền)."""
+    from agents_office.dispatch import READONLY_SHELL  # luôn được phép, không cần liệt kê
+
+    suggested = set(suggested_tools(a, d))
+    extras = set(extra_tool_list(a))
+    cli_detail = {t.name: t.detail for t in d.cli}
+    items: list[tuple[str, str, str]] = [(t, t, "builtin") for t in BUILTIN_TOOLS]
+    others = {*cli_detail, *(c for cmd in (a.build_cmd, a.test_cmd) for c in command_heads(cmd))}
+    shell = [*SAFE_SHELL, *sorted(others - set(SAFE_SHELL))]
+    for c in dict.fromkeys(shell):
+        if c not in READONLY_SHELL:
+            detail = cli_detail.get(c) or CLI_TOOLS.get(c, "")
+            items.append((f"Bash({c}:*)", f"{c} — {detail}" if detail else c, "shell"))
+    for t in sorted(d.mcp, key=lambda t: t.name.lower()):
+        if t.status in ("connected", "configured"):
+            extra = " · ".join(x for x in (t.detail, t.status) if x)
+            items.append((mcp_tool_prefix(t.name), f"{t.name} ({extra})", "mcp"))
+    items += [(v, v, tool_group(v)) for v in selected if v not in extras]
+    unique: dict[str, tuple[str, str]] = {}
+    for v, label, g in items:
+        unique.setdefault(v, (label, g))
+    out = [ToolChoice(v, label, g, v in suggested) for v, (label, g) in unique.items()]
+    return sorted(out, key=lambda c: TOOL_GROUPS.index(c.group))  # sort ổn định
+
+
+def final_allowed_tools(a: OfficeAnswers, d: Discovery) -> list[str]:
+    """Danh sách ghi vào office.toml: lựa chọn ở panel (hoặc gợi ý) + extra_tools."""
+    if a.allowed_tools is None:
+        return default_allowed_tools(a, d)
+    return list(dict.fromkeys([*a.allowed_tools, *extra_tool_list(a)]))
 
 
 def needs_analysis(a: OfficeAnswers, d: Discovery) -> bool:
@@ -734,7 +801,7 @@ def apply_setup(a: OfficeAnswers, d: Discovery, building_path: Path | None = Non
         files.append(("Token (quyền 600)", save_secrets(store)))
 
     config = office_dir / CONFIG_NAME
-    config.write_text(dump_config(a, default_allowed_tools(a, d)), encoding="utf-8")
+    config.write_text(dump_config(a, final_allowed_tools(a, d)), encoding="utf-8")
     files.append(("Cấu hình endpoint", config))
 
     roster = build_workflow(a, d)
