@@ -41,6 +41,11 @@ BUILD_ROLES = ("dev", "be", "fe")
 BASE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "Skill",
               *(f"Bash({c}:*)" for c in ("git", "ls", "cat", "head", "tail", "wc", "find",
                                          "grep", "rg", "diff", "mkdir", "cd", "pwd"))]
+# Model theo stage hoặc role (stage ưu tiên). Việc suy luận nặng (kế hoạch, code) dùng opus;
+# review/test/phân tích… dùng `model` mặc định (sonnet) cho đỡ tốn usage.
+DEFAULT_MODEL = "sonnet"
+DEFAULT_MODELS = {"plan": "opus", "build": "opus", "lead": "opus", "dev": "opus",
+                  "be": "opus", "fe": "opus"}
 
 
 @dataclass
@@ -53,10 +58,34 @@ class DispatchConfig:
     branch_prefix: str = "agent/"
     main_branch: str = ""
     claude: str = "claude"
+    # phiên gọn (xem launch.Lean): tắt bằng `lean = false` trong [dispatch]
+    lean: bool = True
+    model: str = DEFAULT_MODEL
+    models: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MODELS))
+    effort: str = ""
+    skills: bool = True
+    setting_sources: str = "project,local"
+    disallowed_tools: list[str] = field(
+        default_factory=lambda: list(launch.Lean.disallowed_tools))
+
+    def lean_for(self, stage: str, role: str) -> launch.Lean | None:
+        if not self.lean:
+            return None
+        model = self.models.get(stage) or self.models.get(role) or self.model
+        return launch.Lean(model=model, effort=self.effort, skills=self.skills,
+                           setting_sources=self.setting_sources,
+                           disallowed_tools=tuple(self.disallowed_tools))
 
 
 def load_config(office_path: Path) -> DispatchConfig:
-    """Đọc [dispatch] trong .office/office.toml; chưa thiết lập thì dùng mặc định an toàn."""
+    """Đọc [dispatch] trong .office/office.toml; chưa thiết lập thì dùng mặc định an toàn.
+
+    Phiên gọn (mặc định bật cho mọi office), chỉnh trong [dispatch]:
+      lean = true | false          model = "sonnet"        effort = "medium"
+      skills = true                setting_sources = "project,local"
+      disallowed_tools = ["Bash(claude:*)"]
+      [dispatch.models]  plan = "opus"  build = "opus"  reviewer = "sonnet" …  (stage hoặc role)
+    """
     try:
         d = tomllib.loads((office_path / ".office" / "office.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
@@ -70,7 +99,16 @@ def load_config(office_path: Path) -> DispatchConfig:
                           max_rounds=int(dp.get("max_rounds", 3)),
                           branch_prefix=o.get("branch_prefix", "agent/"),
                           main_branch=o.get("main_branch", ""),
-                          claude=dp.get("claude", "claude"))
+                          claude=dp.get("claude", "claude"),
+                          lean=bool(dp.get("lean", True)),
+                          model=str(dp.get("model") or DEFAULT_MODEL),
+                          models={**DEFAULT_MODELS, **{str(k): str(v) for k, v in
+                                                       (dp.get("models") or {}).items()}},
+                          effort=str(dp.get("effort", "")),
+                          skills=bool(dp.get("skills", True)),
+                          setting_sources=str(dp.get("setting_sources", "project,local")),
+                          disallowed_tools=list(dp.get("disallowed_tools",
+                                                       launch.Lean.disallowed_tools)))
 
 
 # ------------------------------------------------------------- lượt chạy
@@ -399,7 +437,9 @@ class Dispatcher:
             plan = launch.build_plan(aid, t.key, self.events_path, roster=self.roster,
                                      prompt=prompt, cwd=cwd, claude=self.config.claude,
                                      stage=stage.key, allowed_tools=self.config.allowed_tools,
-                                     permission_mode=self.config.permission_mode)
+                                     permission_mode=self.config.permission_mode,
+                                     lean=self.config.lean_for(stage.key, role),
+                                     project=self.office_path)
             try:
                 self._spawn(plan, stage.key, attempt)
             except OSError as e:

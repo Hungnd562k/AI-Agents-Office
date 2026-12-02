@@ -331,3 +331,71 @@ def test_events_roundtrip_new_types(tmp_path):
     t = office.ticket(t.key)
     assert (t.state, ROSTER.stages[t.stage].key, t.assignees) == ("waiting", "build", [])
     assert events.EventLogOffice(log, roster=ROSTER).ticket(t.key).stage_runs == {"test": 1}
+
+
+# ------------------------------------------------------- phiên gọn (đỡ tốn usage)
+def test_builtin_tools_from_allowed():
+    allowed = ["Read", "Edit", "Bash(git:*)", "Bash(uv:*)", "Skill", "mcp__gitnexus"]
+    assert launch.builtin_tools(allowed) == ["ToolSearch", "Read", "Edit", "Bash", "Skill"]
+    assert "Skill" not in launch.builtin_tools(allowed, skills=False)
+
+
+def test_project_mcp_servers_only_those_in_allowed(tmp_path):
+    home, proj = tmp_path / "home", tmp_path / "proj"
+    home.mkdir(), proj.mkdir()
+    (home / ".claude.json").write_text(json.dumps({
+        "mcpServers": {"gitnexus": {"command": "gn"}, "navisoft_jira": {"command": "j"},
+                       "office": {"command": "x"}},
+        "projects": {str(proj): {"mcpServers": {"rag-docs": {"command": "rag"}}}}}))
+    (proj / ".mcp.json").write_text(json.dumps({"mcpServers": {"gitnexus": {"command": "gn2"}}}))
+    allowed = ["Read", "mcp__gitnexus", "mcp__rag-docs__search_docs", "mcp__claude_ai_Claude_Docs"]
+    servers = launch.project_mcp_servers(allowed, proj, home=home)
+    assert servers == {"gitnexus": {"command": "gn2"}, "rag-docs": {"command": "rag"}}
+
+
+def test_build_plan_lean_session(office_root, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"gitnexus": {"command": "gn",
+                                                                             "env": {"T": "s"}}}}))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    log = office_root / ".office" / "events.jsonl"
+    lean = launch.Lean(model="sonnet", effort="medium")
+    plan = launch.build_plan("test", "T-1", log, roster=ROSTER, prompt="x", stage="test",
+                             allowed_tools=["Read", "Bash(git:*)", "mcp__gitnexus"], lean=lean,
+                             project=office_root)
+    argv = plan.argv
+    assert "--strict-mcp-config" in argv and plan.env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+    assert argv[argv.index("--tools") + 1] == "ToolSearch,Read,Bash"
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    assert argv[argv.index("--effort") + 1] == "medium"
+    assert argv[argv.index("--setting-sources") + 1] == "project,local"
+    assert "Bash(claude:*)" in argv[argv.index("--disallowedTools") + 1]
+    i = argv.index("--mcp-config")
+    assert json.loads(argv[i + 1])["mcpServers"].keys() == {"office"}
+    servers = Path(argv[i + 2])  # token của MCP ngoài nằm trong file 0600, không trong argv
+    assert servers.parent == office_root / ".office" and servers.stat().st_mode & 0o777 == 0o600
+    assert json.loads(servers.read_text())["mcpServers"]["gitnexus"]["env"] == {"T": "s"}
+    assert not any('"T": "s"' in a for a in argv)
+    # không lean: giữ như cũ
+    plain = launch.build_plan("test", "T-1", log, roster=ROSTER, prompt="x").argv
+    assert "--strict-mcp-config" not in plain and "--model" not in plain
+
+
+def test_dispatch_lean_defaults_and_overrides(tmp_path):
+    cfg = DispatchConfig()
+    assert cfg.lean_for("build", "dev").model == "opus"
+    assert cfg.lean_for("plan", "lead").model == "opus"
+    assert cfg.lean_for("review", "reviewer").model == "sonnet"
+    assert cfg.lean_for("test", "tester").model == "sonnet"
+    (tmp_path / ".office").mkdir()
+    (tmp_path / ".office" / "office.toml").write_text(
+        '[dispatch]\nmodel = "haiku"\neffort = "low"\nskills = false\n'
+        '[dispatch.models]\nreviewer = "opus"\nbuild = "sonnet"\n')
+    cfg = dispatch.load_config(tmp_path)
+    assert cfg.lean_for("review", "reviewer").model == "opus"
+    assert cfg.lean_for("build", "dev").model == "sonnet"   # stage đè role
+    assert cfg.lean_for("test", "tester").model == "haiku"
+    assert cfg.lean_for("x", "y").effort == "low" and not cfg.lean_for("x", "y").skills
+    (tmp_path / ".office" / "office.toml").write_text("[dispatch]\nlean = false\n")
+    assert dispatch.load_config(tmp_path).lean_for("build", "dev") is None

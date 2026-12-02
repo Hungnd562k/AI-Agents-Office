@@ -67,13 +67,55 @@ Các chế độ quyền:
 | `auto` | Claude tự phân loại lệnh an toàn hay không |
 | `bypassPermissions` | Không chặn gì. Chỉ dùng trong máy ảo hoặc container |
 
+## Phiên gọn: đỡ tốn usage
+
+Mỗi lượt của agent gửi lại toàn bộ context. Phần khởi đầu của phiên (system prompt, mô tả tool,
+MCP server, skill, plugin) vì vậy bị tính lại ở mọi lượt. Nếu phiên kế thừa hết cấu hình
+Claude Code của bạn (connector claude.ai, mọi MCP server, plugin), phần này đã khoảng 36k
+token trước khi agent làm gì. Bộ điều phối mặc định chạy **phiên gọn** cho mọi office, nên
+phần khởi đầu còn khoảng 19k token:
+
+- `--strict-mcp-config`: chỉ nạp MCP `office` cộng các server có trong `allowed_tools`, lấy
+  cấu hình từ `~/.claude.json` và `<office>/.mcp.json`. Cấu hình này được ghi vào
+  `.office/mcp-servers.json` (quyền 0600) chứ không đưa vào argv. Connector claude.ai
+  (Atlassian, Google…) bị tắt.
+- `--tools`: chỉ nạp built-in tool có trong `allowed_tools` (cộng `ToolSearch`), không nạp
+  Cron, Monitor, Agent, WebSearch…
+- `--setting-sources project,local`: bỏ settings người dùng (plugin, hook, statusLine toàn cục).
+- `--disallowedTools Bash(claude:*)`: không cho agent chạy `claude` lồng bên trong, vì mỗi
+  phiên lồng lại là một phiên mới tốn thêm usage.
+- Model theo bước: `plan`/`build` (role `lead`, `dev`, `be`, `fe`) dùng `opus`, các bước còn
+  lại (review, test, phân tích…) dùng `sonnet`.
+- Prompt của agent có thêm quy tắc tiết kiệm token: đọc đúng đoạn cần, lọc output, không thử
+  lại lệnh bị từ chối quyền, chờ giám đốc bằng `check_answer(wait_seconds=600)`.
+
+Chỉnh trong `[dispatch]` của `.office/office.toml`:
+
+```toml
+[dispatch]
+lean = true                      # false: phiên đầy đủ như trước
+model = "sonnet"                 # model mặc định cho bước không có trong [dispatch.models]
+effort = ""                      # low | medium | high … (trống: mặc định của Claude Code)
+skills = true                    # false: --disable-slash-commands (bỏ danh sách skill)
+setting_sources = "project,local"
+disallowed_tools = ["Bash(claude:*)", "Bash(claude)"]
+
+[dispatch.models]                # khóa là stage hoặc role; stage được ưu tiên
+plan = "opus"
+build = "opus"
+reviewer = "opus"                # ví dụ: review cũng dùng opus
+```
+
+`agents-office launch` gõ tay (phiên của bạn) không bị thu gọn.
+
 ## File
 
 | File | Nội dung |
 | --- | --- |
-| `.office/office.toml` `[dispatch]` | `auto`, `permission_mode`, `isolation`, `extra_tools`, `allowed_tools`, `max_rounds` |
+| `.office/office.toml` `[dispatch]` | `auto`, `permission_mode`, `isolation`, `extra_tools`, `allowed_tools`, `max_rounds`, phiên gọn (`lean`, `model`, `[dispatch.models]`…) |
 | `.office/runs/<ticket>/<bước>-<lần>-<agent>.json` | pid, thư mục, giờ bắt đầu của lượt chạy |
 | `….log` / `….exit` | output của phiên claude / mã thoát |
+| `.office/mcp-servers.json` | MCP ngoài của phiên gọn (0600, có thể chứa token) |
 | `.office/dispatch.lock` | Mỗi office chỉ một bộ điều phối (TUI hoặc `dispatch`) |
 
 Phiên agent chạy tách khỏi TUI: tắt TUI thì agent vẫn làm tiếp. Mở lại thì bộ điều phối đọc

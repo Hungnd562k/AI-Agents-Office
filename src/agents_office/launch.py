@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 import uuid
@@ -22,6 +23,29 @@ from agents_office.roster import ENV_ROSTER, Roster, resolve_roster
 MCP_TOOL_TIMEOUT_MS = str(24 * 3600 * 1000)  # ask_director có thể chờ giám đốc rất lâu
 STREAM_JSON_ARGS = ("--output-format", "stream-json", "--verbose")
 OFFICE_TOOLS = ("ask_director", "check_answer", "report_progress", "report_done", "report_qc")
+MCP_SERVERS_FILE = "mcp-servers.json"  # MCP ngoài của office cho phiên gọn (0600, có thể chứa token)
+# Built-in luôn có ở phiên gọn: ToolSearch để nạp tool MCP bị hoãn (deferred).
+LEAN_BASE_TOOLS = ("ToolSearch",)
+
+
+@dataclass
+class Lean:
+    """Thu gọn phiên agent chạy nền để đỡ tốn usage.
+
+    Mỗi lượt gửi lại toàn bộ context, nên phần khởi đầu của phiên (system prompt, mô tả tool,
+    MCP server, skill, plugin) nhân lên theo số lượt. Phiên gọn chỉ nạp những gì office cần:
+    - `--strict-mcp-config`: chỉ MCP "office" + các server có trong allowed_tools
+      (không nạp connector claude.ai, server khác của người dùng);
+    - `--tools`: chỉ built-in tool có trong allowed_tools (+ ToolSearch);
+    - `--setting-sources`: bỏ settings người dùng (plugin, hook, statusLine toàn cục…);
+    - `--model` theo stage/role, `--disallowedTools` (mặc định cấm chạy `claude` lồng)."""
+
+    model: str = ""
+    effort: str = ""
+    strict_mcp: bool = True
+    skills: bool = True
+    setting_sources: str = "project,local"
+    disallowed_tools: tuple[str, ...] = ("Bash(claude:*)", "Bash(claude)")
 
 
 @dataclass
@@ -78,7 +102,15 @@ tròn/múi giờ không rõ…), KHÔNG tự đoán. Gọi ask_director với:
 - blocking=true nếu mọi việc còn lại phụ thuộc câu trả lời; nếu không, blocking=false,
   làm tiếp phần độc lập rồi check_answer trước khi làm phần phụ thuộc.
 Không kết thúc khi còn câu hỏi chưa có trả lời. Câu trả lời của giám đốc là quyết định
-cuối cùng cho ticket này.
+cuối cùng cho ticket này. Chờ trả lời: check_answer(wait_seconds=600), không gọi lặp ngắn.
+
+## Tiết kiệm token (mỗi lượt gửi lại toàn bộ hội thoại)
+- Gộp nhiều lệnh đọc vào một lượt; đọc đúng đoạn cần (Read offset/limit, `sed -n a,bp`,
+  `grep -n`), `git diff --stat` trước rồi mới diff từng file; lọc output bằng `| head`/`| tail`.
+- Lệnh bị từ chối quyền: không thử lại lệnh đó hay biến thể của nó; đổi cách khác hoặc ghi
+  vào report_done.
+- Không chạy `claude` lồng bên trong, không mở subagent; chạy test bằng lệnh test của dự án,
+  chỉ in phần tóm tắt/lỗi.
 """
 
 
@@ -118,6 +150,71 @@ def ticket_brief(events_path: Path, ticket: str, roster: Roster | None = None) -
     return "\n".join(out)
 
 
+def mcp_prefix(name: str) -> str:
+    """Tên MCP server → tiền tố tool ("claude.ai Atlassian" → mcp__claude_ai_Atlassian)."""
+    return "mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def builtin_tools(allowed: list[str], skills: bool = True) -> list[str]:
+    """Built-in tool cần cho phiên gọn, suy từ allowed_tools ("Bash(git:*)" → Bash)."""
+    out = list(LEAN_BASE_TOOLS)
+    for t in allowed:
+        name = t.split("(", 1)[0].strip()
+        if name and not name.startswith("mcp__") and (skills or name != "Skill"):
+            out.append(name)
+    return list(dict.fromkeys(out))
+
+
+def project_mcp_servers(allowed: list[str], project: Path,
+                        home: Path | None = None) -> dict[str, dict]:
+    """Cấu hình các MCP server mà allowed_tools nhắc tới (mcp__<server> hoặc mcp__<server>__tool).
+
+    Đọc ~/.claude.json (user + project của `project`) và <project>/.mcp.json, sau đè trước.
+    Connector claude.ai không có cấu hình cục bộ nên không nạp được ở phiên gọn."""
+    wanted = set()
+    for t in allowed:
+        if t.startswith("mcp__"):
+            wanted.add(t.split("(", 1)[0])
+    if not wanted:
+        return {}
+    found: dict[str, dict] = {}
+
+    def add(servers: object) -> None:
+        if not isinstance(servers, dict):
+            return
+        for name, cfg in servers.items():
+            prefix = mcp_prefix(name)
+            if isinstance(cfg, dict) and any(w == prefix or w.startswith(prefix + "__")
+                                             for w in wanted):
+                found[name] = cfg
+
+    home = home or Path.home()
+    try:
+        data = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if isinstance(data, dict):
+        add(data.get("mcpServers"))
+        add(((data.get("projects") or {}).get(str(project)) or {}).get("mcpServers"))
+    try:
+        add(json.loads((project / ".mcp.json").read_text(encoding="utf-8")).get("mcpServers"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    found.pop("office", None)
+    return found
+
+
+def write_mcp_servers(office_dir: Path, servers: dict[str, dict]) -> Path:
+    """Ghi MCP ngoài ra file 0600 (cấu hình có thể chứa token: không đưa vào argv)."""
+    path = office_dir / MCP_SERVERS_FILE
+    office_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"mcpServers": servers}, f, ensure_ascii=False, indent=1)
+    os.chmod(path, 0o600)
+    return path
+
+
 def _office_cmd(*args: str) -> list[str]:
     return [sys.executable, "-m", "agents_office", *args]
 
@@ -132,12 +229,15 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
                extra: list[str] | None = None, stage: str | None = None,
                allowed_tools: list[str] | None = None,
                permission_mode: str | None = None,
-               stream_json: bool | None = None) -> LaunchPlan:
+               stream_json: bool | None = None, lean: Lean | None = None,
+               project: Path | None = None) -> LaunchPlan:
     """Không có `ticket` thì tạo ticket theo phiên (S-<agent>-xxxx), đóng khi phiên kết thúc.
 
     `stream_json` (mặc định: bật khi có `prompt`): phiên `--print` xuất
     `--output-format stream-json --verbose` để `run-agent` bắt sự kiện rate-limit và ghi usage
-    (phiên --print không chạy statusLine). `launch -p` trên terminal tắt cờ này."""
+    (phiên --print không chạy statusLine). `launch -p` trên terminal tắt cờ này.
+
+    `lean`: thu gọn phiên (xem `Lean`); `project` là thư mục gốc office để tìm cấu hình MCP."""
     roster = roster or resolve_roster()
     agents = {a.id: a for a in roster.build_agents()}
     if agent_id not in agents:
@@ -187,14 +287,39 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     mcp = {"mcpServers": {"office": {"command": sys.executable,
                                      "args": ["-m", "agents_office", "mcp"], "env": env}}}
 
+    mcp_args = [json.dumps(mcp, ensure_ascii=False)]
+    lean_args: list[str] = []
+    if lean:
+        if lean.strict_mcp:
+            servers = project_mcp_servers(allowed_tools or [],
+                                          Path(project or office_dir.parent))
+            if servers:
+                mcp_args.append(str(write_mcp_servers(office_dir, servers)))
+            lean_args.append("--strict-mcp-config")
+            # connector claude.ai (Atlassian, Google…) không nằm trong --mcp-config
+            env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
+        # một chuỗi cho mỗi flag nhận nhiều giá trị, tránh nuốt đối số phía sau
+        lean_args += ["--tools", ",".join(builtin_tools(allowed_tools or [], lean.skills))]
+        if not lean.skills:
+            lean_args.append("--disable-slash-commands")
+        if lean.setting_sources:
+            lean_args += ["--setting-sources", lean.setting_sources]
+        if lean.disallowed_tools:
+            lean_args += ["--disallowedTools", ",".join(lean.disallowed_tools)]
+        if lean.model:
+            lean_args += ["--model", lean.model]
+        if lean.effort:
+            lean_args += ["--effort", lean.effort]
+
     argv = [claude,
             "--settings", json.dumps(settings, ensure_ascii=False),
-            "--mcp-config", json.dumps(mcp, ensure_ascii=False),
+            "--mcp-config", *mcp_args,
             "--append-system-prompt", system_prompt,
             # một chuỗi duy nhất: flag này nhận nhiều giá trị, tránh nuốt đối số phía sau
             "--allowedTools", ",".join([*(f"mcp__office__{t}" for t in OFFICE_TOOLS),
                                         *(allowed_tools or [])]),
             *(["--permission-mode", permission_mode] if permission_mode else []),
+            *lean_args,
             *(extra or [])]
     if prompt:
         if stream_json is not False:
