@@ -249,10 +249,14 @@ class SetupScreen(Screen[SetupResult | None]):
             self.app.call_from_thread(self._scanned, (path, use_claude), found)
 
     def _scan_failed(self, message: str) -> None:
+        if not self.is_attached:    # màn hình đã đóng trong lúc dò
+            return
         self.query_one("#tools-status", Static).update(
             Text(f"✗ Không dò được công cụ: {message}", style="#e04848"))
 
     def _scanned(self, key: tuple[Path, bool], found: Discovery) -> None:
+        if not self.is_attached:    # màn hình đã đóng trong lúc dò
+            return
         self.found, self._scan_key = found, key
         if self._tools_loaded:      # dò lại: giữ dấu tích của mục cũ, mục mới theo gợi ý
             self._fill_tools(self._ticked(), self._shown())

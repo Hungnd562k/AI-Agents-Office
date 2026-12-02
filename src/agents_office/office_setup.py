@@ -327,6 +327,7 @@ def load_config(path: Path) -> OfficeAnswers | None:
     extras = set(dp.get("extra_tools", []))
     allowed = ([x for x in dp["allowed_tools"] if x not in extras]
                if isinstance(dp.get("allowed_tools"), list) else None)
+    allowed = allowed or None   # cấu hình cũ `allowed_tools = []` → dùng gợi ý
     return OfficeAnswers(
         path=Path(o.get("path") or path), name=o.get("name", ""), project=o.get("project", ""),
         key=o.get("key", ""),

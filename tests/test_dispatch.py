@@ -362,6 +362,8 @@ def test_final_allowed_tools_and_round_trip(tmp_path):
     text = dump_config(a, final).split("allowed_tools = ")[0]   # config cũ: không có khóa
     (tmp_path / ".office" / "office.toml").write_text(text)
     assert load_config(tmp_path).allowed_tools is None
+    (tmp_path / ".office" / "office.toml").write_text(text + "allowed_tools = []\n")
+    assert load_config(tmp_path).allowed_tools is None              # config cũ rỗng → gợi ý
 
     a.allowed_tools = []
     assert "Chọn ít nhất một công cụ" in " ".join(a.validate())
