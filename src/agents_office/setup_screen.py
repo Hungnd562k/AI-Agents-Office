@@ -25,6 +25,7 @@ from agents_office.discovery import Discovery, discover
 from agents_office.office_setup import (CICD_KINDS, TOOL_GROUPS, CicdSpec, JiraSpec,
                                         OfficeAnswers, RepoSpec, SetupResult, apply_setup,
                                         detect_project, key_taken, load_config, tool_choices)
+from agents_office.tips import random_tip
 
 SAVED = "(đã lưu, để trống = giữ nguyên)"
 PAT_HINT = "PAT, hoặc $TEN_BIEN để lấy từ biến môi trường"
@@ -234,7 +235,10 @@ class SetupScreen(Screen[SetupResult | None]):
 
     # ------------------------------------------------------ panel công cụ
     def _start_scan(self, path: Path) -> None:
-        self.query_one("#tools-status", Static).update(Text(SCANNING, style="#d7d700"))
+        status = Text(SCANNING, style="#d7d700")
+        if tip := random_tip():
+            status.append(f"\n💡 {tip}", style="grey70")
+        self.query_one("#tools-status", Static).update(status)
         self._scan(Path(path).expanduser().resolve(), self.use_claude)
 
     @work(thread=True, exclusive=True, group="tools-scan")

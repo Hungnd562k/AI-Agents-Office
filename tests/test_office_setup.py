@@ -403,6 +403,31 @@ async def test_add_office_tools_panel_ticks_suggestions(tmp_path):
     assert "Bash(git:*)" in allowed
 
 
+async def test_tools_status_shows_tip_while_scanning(tmp_path):
+    import threading
+
+    (Path.cwd() / "pyproject.toml").write_text("")
+    gate = threading.Event()
+
+    def slow(path, use_claude=True):
+        gate.wait(5)
+        return RICH
+
+    app = BuildingApp(setup_options={"discover_fn": slow, "use_claude": False})
+    async with app.run_test(size=(150, 60)) as pilot:
+        await pilot.press("a")
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, SetupScreen)
+        status = str(screen.query_one("#tools-status").render())
+        assert "Đang dò" in status and "💡" in status
+        gate.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        status = str(screen.query_one("#tools-status").render())
+        assert "đã tích" in status and "💡" not in status
+
+
 async def test_edit_office_tools_panel_keeps_saved_choice(root):
     a = full_answers(root)
     a.allowed_tools = ["Read", "Bash(git:*)", "mcp__navisoft_jira", "mcp__old"]

@@ -89,6 +89,17 @@ Khi ANALYST, BE, FE hoặc QC gặp đoạn code không rõ chủ ý người vi
 
 Các mẫu câu hỏi giả lập nằm trong `questions.py`.
 
+## Loading tips
+
+Lúc chờ, app hiện một mẹo ngẫu nhiên về cách dùng agents-office:
+
+- màn hình thêm/sửa office: dòng `💡 …` dưới "Đang dò công cụ…", tự mất khi dò xong hoặc lỗi;
+- mở tòa nhà: một thông báo "💡 Mẹo".
+
+Tips nằm ở `src/agents_office/tips.txt` (UTF-8, mỗi dòng một tip, bỏ dòng trống và dòng bắt đầu
+bằng `#`). Thêm/sửa tip chỉ cần sửa file này. `tips.py` có `load_tips()` và `random_tip()`;
+file thiếu hoặc đọc lỗi thì không hiện tip, không báo lỗi.
+
 ## Usage Claude (cửa sổ 5 giờ + giới hạn tuần)
 
 Panel "Usage Claude" nằm ở đầu cột phải của cả tòa nhà lẫn từng office:

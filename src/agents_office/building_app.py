@@ -27,6 +27,7 @@ from agents_office.models import Question, Status
 from agents_office.roster import RosterError
 from agents_office.simulator import SimulatedOffice
 from agents_office.source import OfficeSource
+from agents_office.tips import random_tip
 from agents_office.widgets import ASK_COLOR, QuestionScreen, UsagePanel, badge
 
 POLL_SECONDS = 1.0
@@ -349,6 +350,8 @@ class BuildingScreen(Screen):
         self.set_interval(POLL_SECONDS, self._poll)
         self._start_dispatch()
         self._setup()
+        if tip := random_tip():
+            self.app.notify(tip, title="💡 Mẹo", timeout=6)
 
     def on_unmount(self) -> None:
         stop_dispatch(self.floors)

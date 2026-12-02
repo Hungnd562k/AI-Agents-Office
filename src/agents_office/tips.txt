@@ -1,0 +1,17 @@
+# Loading tips của agents-office: UTF-8, mỗi dòng một tip.
+# Dòng trống và dòng bắt đầu bằng # bị bỏ qua.
+Ở tòa nhà, ↑/↓ (hoặc k/j) để chuyển tầng, Enter để vào một office.
+Nhấn ? để trả lời lần lượt các câu hỏi agent đang chờ giám đốc.
+Nhấn a để thêm văn phòng mới, e để sửa thiết lập office đang chọn.
+Nhấn r để tải lại tòa nhà sau khi sửa .office/ bằng tay.
+Ở màn hình thiết lập, Ctrl+S để hình thành workflow, Esc để hủy.
+Panel công cụ cho tích/bỏ từng tool; agent chạy nền chỉ dùng được những gì đã tích.
+Token chỉ nên lưu dạng $TEN_BIEN để lấy từ biến môi trường, không dán thẳng vào cấu hình.
+Câu trả lời của giám đốc theo topic được dùng lại cho cùng điểm nhập nhằng ở lần sau.
+`agents-office ticket "tiêu đề" --auto --office KEY` giao việc không cần mở UI.
+`agents-office dispatch` chạy bộ điều phối không cần TUI.
+`agents-office --demo` mở một office dữ liệu giả lập để xem thử.
+Mỗi agent làm trên nhánh agent/<ticket> trong worktree riêng, không đụng nhánh chính.
+`agents-office roster --init` tạo .office/roster.toml mẫu để chỉnh đội hình.
+Panel usage cho biết mức dùng cửa sổ 5 giờ và giới hạn tuần của Claude.
+Sửa .office/office.toml rồi sinh lại OFFICE.md, đừng sửa tay OFFICE.md.
