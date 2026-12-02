@@ -69,12 +69,19 @@ def test_parse_transcript(tmp_path):
     assert m.startup_context == 19002 and m.peak_context == 19501
     assert (m.cost_usd, m.api_ms, m.lines_added, m.lines_removed) == (0.5, 60000, 40, 3)
     assert m.wall_s == 300 and m.models == {"claude-opus-5-5": 3, "claude-haiku-5-5": 1}
+    assert m.denied_cmds == {"Bash": 1}
     assert metrics.parse_transcript(tmp_path / "missing.jsonl") is None
 
 
 def test_transcript_without_cost_state_has_unknown_cost(tmp_path):
     m = metrics.parse_transcript(write_jsonl(tmp_path / "s.jsonl", TRANSCRIPT[:-1]))
     assert m.cost_usd is None and m.api_calls == 3
+
+
+def test_denied_key():
+    assert metrics.denied_key("Bash", {"command": "X=1 Y=2 python3 - <<EOF"}) == "Bash(python3)"
+    assert metrics.denied_key("Bash", {"command": "ps -eo pid"}) == "Bash(ps)"
+    assert metrics.denied_key("WebFetch", {"url": "x"}) == "WebFetch"
 
 
 def test_project_slug():

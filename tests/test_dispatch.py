@@ -310,7 +310,8 @@ def test_dispatch_config_round_trip(tmp_path):
         (False, "auto", "Bash(make:*)\nBash(just:*)")
     cfg = dispatch.load_config(tmp_path)
     assert cfg.auto is False and cfg.permission_mode == "auto"
-    assert cfg.allowed_tools == ["Read", "Bash(git:*)", "Bash(make:*)", "Bash(just:*)"]
+    assert cfg.allowed_tools == ["Read", "Bash(git:*)", "Bash(make:*)", "Bash(just:*)",
+                                 *(f"Bash({c}:*)" for c in dispatch.READONLY_SHELL)]
     assert dispatch.load_config(tmp_path / "nope").auto is False  # chưa thiết lập: tự điều phối tắt
 
 
@@ -399,3 +400,57 @@ def test_dispatch_lean_defaults_and_overrides(tmp_path):
     assert cfg.lean_for("x", "y").effort == "low" and not cfg.lean_for("x", "y").skills
     (tmp_path / ".office" / "office.toml").write_text("[dispatch]\nlean = false\n")
     assert dispatch.load_config(tmp_path).lean_for("build", "dev") is None
+
+
+# ------------------------------------------------- cache và lệnh không bị chặn
+def test_bash_heads_and_rules():
+    allowed = ["Read", "Bash(git:*)", "Bash(npm run:*)", "Bash(make)", "mcp__gitnexus"]
+    assert launch.bash_heads(allowed) == ["git", "npm run", "make"]
+    rules = launch.bash_rules(allowed)
+    assert "`git`, `npm run`, `make`" in rules and launch.TMP_DIR in rules and "$(" in rules
+
+
+def test_lean_plan_cache_ttl_and_bash_rules_order(office_root):
+    log = office_root / ".office" / "events.jsonl"
+    (office_root / ".office").mkdir(exist_ok=True)
+    (office_root / ".office" / "OFFICE.md").write_text("# Văn phòng X\n")
+    plan = launch.build_plan("test", "T-1", log, roster=ROSTER, prompt="x", stage="test",
+                             allowed_tools=["Read", "Bash(git:*)"], lean=launch.Lean(),
+                             project=office_root)
+    assert plan.env[launch.ENV_CACHE_TTL] == "5m"
+    sp = plan.argv[plan.argv.index("--append-system-prompt") + 1]
+    # phần chung của office (OFFICE.md, quy tắc Bash) đứng trước phần theo agent/ticket
+    assert sp.index("# Văn phòng X") < sp.index("# Gọi tool không bị chặn") < sp.index("T-1")
+    plain = launch.build_plan("test", "T-1", log, roster=ROSTER, prompt="x")
+    assert launch.ENV_CACHE_TTL not in plain.env
+    sp = plain.argv[plain.argv.index("--append-system-prompt") + 1]
+    assert "# Gọi tool không bị chặn" not in sp  # phiên gõ tay: người dùng tự duyệt lệnh
+    no_ttl = launch.build_plan("test", "T-1", log, roster=ROSTER, prompt="x",
+                               lean=launch.Lean(cache_ttl=""), allowed_tools=[])
+    assert launch.ENV_CACHE_TTL not in no_ttl.env
+
+
+def test_dispatch_cache_ttl_config(tmp_path):
+    assert DispatchConfig().lean_for("build", "dev").cache_ttl == "5m"
+    (tmp_path / ".office").mkdir()
+    (tmp_path / ".office" / "office.toml").write_text('[dispatch]\ncache_ttl = "1h"\n')
+    assert dispatch.load_config(tmp_path).lean_for("test", "tester").cache_ttl == "1h"
+
+
+def test_worktree_excludes_agent_tmp(tmp_path):
+    import subprocess
+    from agents_office import worktree
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a",
+                    "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    cwd, _ = worktree.prepare(repo, "o", "T-1", root=tmp_path / "wt")
+    (cwd / ".agent-tmp").mkdir()
+    (cwd / ".agent-tmp" / "x.py").write_text("print(1)")
+    status = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain"], capture_output=True,
+                            text=True).stdout
+    assert ".agent-tmp" not in status
+    worktree.exclude_tmp(cwd)  # gọi lại không ghi trùng
+    exclude = (repo / ".git" / "info" / "exclude").read_text().splitlines()
+    assert exclude.count(".agent-tmp/") == 1

@@ -76,6 +76,7 @@ class SessionMetrics:
     lines_added: int = 0
     lines_removed: int = 0
     models: Counter = field(default_factory=Counter)
+    denied_cmds: Counter = field(default_factory=Counter)  # lệnh/tool bị chặn → số lần
 
     @property
     def wall_s(self) -> float:
@@ -117,9 +118,20 @@ def parse_transcript(path: Path) -> SessionMetrics | None:
     return m
 
 
+def denied_key(name: str, inp: Any) -> str:
+    """Tên ngắn của lần gọi bị chặn: lệnh đầu của Bash ("X=1 python3 -" → "python3"), hoặc tên tool."""
+    if name != "Bash" or not isinstance(inp, dict):
+        return name or "?"
+    for word in str(inp.get("command", "")).split():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word):  # bỏ gán biến môi trường
+            return f"Bash({word[:24]})"
+    return "Bash"
+
+
 def _scan(path: Path, m: SessionMetrics, *, main: bool) -> None:
     seen_msg: set[str] = set()
     seen_tool: set[str] = set()
+    uses: dict[str, tuple[str, Any]] = {}
     cost_state: dict | None = None
     for e in _read_jsonl(path):
         kind = e.get("type")
@@ -132,6 +144,7 @@ def _scan(path: Path, m: SessionMetrics, *, main: bool) -> None:
             for b in _content(e):
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     tid = str(b.get("id") or len(seen_tool))
+                    uses[tid] = (str(b.get("name", "")), b.get("input"))
                     if tid not in seen_tool:
                         seen_tool.add(tid)
                         m.tool_calls += 1
@@ -164,6 +177,7 @@ def _scan(path: Path, m: SessionMetrics, *, main: bool) -> None:
                     text = json.dumps(b.get("content"), ensure_ascii=False).lower()
                     if any(d in text for d in DENIED):
                         m.denied += 1
+                        m.denied_cmds[denied_key(*uses.get(str(b.get("tool_use_id")), ("?", None)))] += 1
             if (not results and not e.get("isMeta") and not e.get("isSidechain")
                     and not e.get("isCompactSummary")):
                 m.prompts += 1
@@ -345,6 +359,7 @@ class Summary:
     lines_added: int = 0
     lines_removed: int = 0
     models: Counter = field(default_factory=Counter)
+    denied_cmds: Counter = field(default_factory=Counter)
     outcomes: Outcomes | None = None
 
     def add(self, rec: SessionRecord) -> None:
@@ -364,6 +379,7 @@ class Summary:
             setattr(self, k, getattr(self, k) + getattr(m, k))
         self.startup_sum += m.startup_context
         self.models.update(m.models)
+        self.denied_cmds.update(m.denied_cmds)
 
     # chỉ số hiệu quả
     @property
@@ -394,8 +410,8 @@ class Summary:
         return (self.lines_added + self.lines_removed) / self.cost_usd if self.cost_usd else None
 
     def to_json(self) -> dict:
-        d = {k: v for k, v in asdict(self).items() if k not in ("models", "outcomes")}
-        d.update(models=dict(self.models), cache_hit=self.cache_hit,
+        d = {k: v for k, v in asdict(self).items() if k not in ("models", "denied_cmds", "outcomes")}
+        d.update(models=dict(self.models), denied_cmds=dict(self.denied_cmds.most_common()), cache_hit=self.cache_hit,
                  tool_error_rate=self.tool_error_rate, avg_startup=self.avg_startup,
                  cost_per_session=self.cost_per_session, cost_per_done=self.cost_per_done,
                  lines_per_usd=self.lines_per_usd,
@@ -467,7 +483,10 @@ def format_outcomes(s: Summary) -> str:
     qc = f"{o.qc_first_pass}/{o.qc_tickets}" if o.qc_tickets else "-"
     return (f"  ticket xong {o.done}/{o.tickets} · {_usd(s.cost_per_done)}/ticket xong · "
             f"QC đạt lần đầu {qc} · trả lại {o.returned} · câu hỏi {o.questions} · "
-            f"{'-' if s.lines_per_usd is None else f'{s.lines_per_usd:.0f}'} dòng/$")
+            f"{'-' if s.lines_per_usd is None else f'{s.lines_per_usd:.0f}'} dòng/$"
+            + (("\n  bị chặn nhiều nhất: " + ", ".join(f"{k} ×{n}" for k, n in
+                                                     s.denied_cmds.most_common(6)))
+               if s.denied_cmds else ""))
 
 
 LEGEND = """\

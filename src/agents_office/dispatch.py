@@ -41,6 +41,9 @@ BUILD_ROLES = ("dev", "be", "fe")
 BASE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "Skill",
               *(f"Bash({c}:*)" for c in ("git", "ls", "cat", "head", "tail", "wc", "find",
                                          "grep", "rg", "diff", "mkdir", "cd", "pwd"))]
+# Lệnh chỉ đọc, vô hại: luôn cho phép (office.toml cũ không có) để agent khỏi bị chặn vặt.
+READONLY_SHELL = ("which", "readlink", "realpath", "stat", "file", "basename", "dirname",
+                  "cut", "tr", "sort", "uniq", "date", "true", "test")
 # Model theo stage hoặc role (stage ưu tiên). Việc suy luận nặng (kế hoạch, code) dùng opus;
 # review/test/phân tích… dùng `model` mặc định (sonnet) cho đỡ tốn usage.
 DEFAULT_MODEL = "sonnet"
@@ -67,6 +70,7 @@ class DispatchConfig:
     setting_sources: str = "project,local"
     disallowed_tools: list[str] = field(
         default_factory=lambda: list(launch.Lean.disallowed_tools))
+    cache_ttl: str = launch.Lean.cache_ttl
 
     def lean_for(self, stage: str, role: str) -> launch.Lean | None:
         if not self.lean:
@@ -74,7 +78,8 @@ class DispatchConfig:
         model = self.models.get(stage) or self.models.get(role) or self.model
         return launch.Lean(model=model, effort=self.effort, skills=self.skills,
                            setting_sources=self.setting_sources,
-                           disallowed_tools=tuple(self.disallowed_tools))
+                           disallowed_tools=tuple(self.disallowed_tools),
+                           cache_ttl=self.cache_ttl)
 
 
 def load_config(office_path: Path) -> DispatchConfig:
@@ -84,6 +89,7 @@ def load_config(office_path: Path) -> DispatchConfig:
       lean = true | false          model = "sonnet"        effort = "medium"
       skills = true                setting_sources = "project,local"
       disallowed_tools = ["Bash(claude:*)"]
+      cache_ttl = "5m"             # "1h": cache sống lâu hơn (ghi đắt hơn); "": mặc định Claude Code
       [dispatch.models]  plan = "opus"  build = "opus"  reviewer = "sonnet" …  (stage hoặc role)
     """
     try:
@@ -93,6 +99,8 @@ def load_config(office_path: Path) -> DispatchConfig:
     dp, o = d.get("dispatch", {}), d.get("office", {})
     tools = list(dp.get("allowed_tools") or BASE_TOOLS)
     tools += [t for t in dp.get("extra_tools", []) if t not in tools]
+    if any(t.startswith("Bash(") for t in tools):
+        tools += [t for t in (f"Bash({c}:*)" for c in READONLY_SHELL) if t not in tools]
     return DispatchConfig(auto=bool(dp.get("auto", True)),
                           permission_mode=dp.get("permission_mode", "acceptEdits"),
                           isolation=dp.get("isolation", "worktree"), allowed_tools=tools,
@@ -108,7 +116,8 @@ def load_config(office_path: Path) -> DispatchConfig:
                           skills=bool(dp.get("skills", True)),
                           setting_sources=str(dp.get("setting_sources", "project,local")),
                           disallowed_tools=list(dp.get("disallowed_tools",
-                                                       launch.Lean.disallowed_tools)))
+                                                       launch.Lean.disallowed_tools)),
+                          cache_ttl=str(dp.get("cache_ttl", launch.Lean.cache_ttl)))
 
 
 # ------------------------------------------------------------- lượt chạy

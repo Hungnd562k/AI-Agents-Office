@@ -146,7 +146,7 @@ agents-office metrics --json             # cho script/dashboard
 | chi phí, $/phiên | USD theo giá API do chính Claude Code tính (`cost-state` cuối transcript). `*` nghĩa là có phiên chưa có số (đang chạy hoặc bị kill) |
 | token, cache | Tổng token, tỉ lệ đọc từ cache (cao = rẻ) |
 | khởi đầu | Context của lần gọi API đầu: system prompt, tool, MCP. Phiên gọn làm số này giảm |
-| tool, lỗi, từ chối | Số lần gọi tool, tỉ lệ lỗi, số lần bị chặn quyền (nên thêm vào `allowed_tools`) |
+| tool, lỗi, từ chối | Số lần gọi tool, tỉ lệ lỗi, số lần bị chặn quyền. Dòng "bị chặn nhiều nhất" cho biết lệnh nào nên thêm vào `extra_tools` hoặc nên viết lại |
 | thời gian, ±dòng | Tổng thời gian phiên, số dòng code thêm/xóa |
 | ticket xong, $/ticket xong | Ticket đã xong trên tổng số, chi phí trung bình cho mỗi ticket xong |
 | QC đạt lần đầu, trả lại, câu hỏi | Chất lượng: QC PASS ngay lần đầu, số lần bị trả về stage trước, số câu hỏi giám đốc |

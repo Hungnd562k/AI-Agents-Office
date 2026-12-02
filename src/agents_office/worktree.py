@@ -64,6 +64,23 @@ def add_worktree(repo: Path, target: Path, branch: str, main_branch: str = "") -
     return target
 
 
+def exclude_tmp(cwd: Path, name: str = ".agent-tmp/") -> None:
+    """Cho git bỏ qua thư mục file tạm của agent (info/exclude, không đụng .gitignore)."""
+    r = _git(cwd, "rev-parse", "--git-path", "info/exclude")
+    if r.returncode != 0:
+        return
+    path = Path(r.stdout.strip())
+    path = path if path.is_absolute() else cwd / path
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        if name not in lines:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(("\n" if lines and lines[-1] else "") + name + "\n")
+    except OSError:
+        pass
+
+
 def prepare(office_path: Path, office_key: str, ticket: str, *, branch_prefix: str = "agent/",
             main_branch: str = "", root: Path | None = None) -> tuple[Path, str]:
     """Thư mục làm việc cho ticket. Trả (cwd, ghi chú); không có git thì cwd là office_path."""
@@ -71,13 +88,15 @@ def prepare(office_path: Path, office_key: str, ticket: str, *, branch_prefix: s
     target = (root or worktrees_root()) / office_key / ticket
     branch = f"{branch_prefix}{ticket}"
     if is_repo_root(office_path):
-        return add_worktree(office_path, target, branch, main_branch), f"worktree nhánh {branch}"
+        cwd = add_worktree(office_path, target, branch, main_branch)
+        exclude_tmp(cwd)
+        return cwd, f"worktree nhánh {branch}"
     repos = sub_repos(office_path)
     if not repos:
         return office_path, "không có git: dùng chung thư mục office"
     target.mkdir(parents=True, exist_ok=True)
     for repo in repos:
-        add_worktree(repo, target / repo.name, branch, main_branch)
+        exclude_tmp(add_worktree(repo, target / repo.name, branch, main_branch))
     for name in ROOT_DOCS:
         src, dst = office_path / name, target / name
         if src.is_file() and not dst.exists():

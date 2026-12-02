@@ -23,6 +23,8 @@ from agents_office.roster import ENV_ROSTER, Roster, resolve_roster
 MCP_TOOL_TIMEOUT_MS = str(24 * 3600 * 1000)  # ask_director có thể chờ giám đốc rất lâu
 STREAM_JSON_ARGS = ("--output-format", "stream-json", "--verbose")
 OFFICE_TOOLS = ("ask_director", "check_answer", "report_progress", "report_done", "report_qc")
+ENV_CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL"  # "5m" | "1h"
+TMP_DIR = ".agent-tmp"  # file tạm của agent trong thư mục làm việc (git bỏ qua)
 MCP_SERVERS_FILE = "mcp-servers.json"  # MCP ngoài của office cho phiên gọn (0600, có thể chứa token)
 # Built-in luôn có ở phiên gọn: ToolSearch để nạp tool MCP bị hoãn (deferred).
 LEAN_BASE_TOOLS = ("ToolSearch",)
@@ -38,7 +40,9 @@ class Lean:
       (không nạp connector claude.ai, server khác của người dùng);
     - `--tools`: chỉ built-in tool có trong allowed_tools (+ ToolSearch);
     - `--setting-sources`: bỏ settings người dùng (plugin, hook, statusLine toàn cục…);
-    - `--model` theo stage/role, `--disallowedTools` (mặc định cấm chạy `claude` lồng)."""
+    - `--model` theo stage/role, `--disallowedTools` (mặc định cấm chạy `claude` lồng);
+    - `cache_ttl`: TTL prompt cache (CLAUDE_CODE_PROMPT_CACHE_TTL). Mặc định của Claude Code trên
+      gói subscription là 1h, ghi cache giá cao hơn; agent chạy nền gọi API liên tục nên 5m đủ."""
 
     model: str = ""
     effort: str = ""
@@ -46,6 +50,7 @@ class Lean:
     skills: bool = True
     setting_sources: str = "project,local"
     disallowed_tools: tuple[str, ...] = ("Bash(claude:*)", "Bash(claude)")
+    cache_ttl: str = "5m"
 
 
 @dataclass
@@ -102,11 +107,12 @@ tròn/múi giờ không rõ…), KHÔNG tự đoán. Gọi ask_director với:
 - blocking=true nếu mọi việc còn lại phụ thuộc câu trả lời; nếu không, blocking=false,
   làm tiếp phần độc lập rồi check_answer trước khi làm phần phụ thuộc.
 Không kết thúc khi còn câu hỏi chưa có trả lời. Câu trả lời của giám đốc là quyết định
-cuối cùng cho ticket này. Chờ trả lời: check_answer(wait_seconds=600), không gọi lặp ngắn.
+cuối cùng cho ticket này. Chờ trả lời: check_answer(wait_seconds=240) (dưới 5 phút, prompt
+cache còn hiệu lực), không gọi lặp ngắn hơn.
 
 ## Tiết kiệm token (mỗi lượt gửi lại toàn bộ hội thoại)
-- Gộp nhiều lệnh đọc vào một lượt; đọc đúng đoạn cần (Read offset/limit, `sed -n a,bp`,
-  `grep -n`), `git diff --stat` trước rồi mới diff từng file; lọc output bằng `| head`/`| tail`.
+- Gộp nhiều lệnh đọc vào một lượt; đọc đúng đoạn cần (Read offset/limit, Grep), `git diff
+  --stat` trước rồi mới diff từng file; lọc output bằng `| head`/`| tail`.
 - Lệnh bị từ chối quyền: không thử lại lệnh đó hay biến thể của nó; đổi cách khác hoặc ghi
   vào report_done.
 - Không chạy `claude` lồng bên trong, không mở subagent; chạy test bằng lệnh test của dự án,
@@ -148,6 +154,40 @@ def ticket_brief(events_path: Path, ticket: str, roster: Roster | None = None) -
         if t.handoffs[-1].kind == "qc_fail":
             out += ["", "Lần bàn giao cuối là FAIL: sửa đúng các lỗi nêu trong evidence đó."]
     return "\n".join(out)
+
+
+def bash_heads(allowed: list[str]) -> list[str]:
+    """Lệnh Bash được phép theo allowed_tools ("Bash(git:*)" → "git", "Bash(npm run:*)" → "npm run")."""
+    out = []
+    for t in allowed:
+        m = re.fullmatch(r"Bash\((.+?)(?::\*)?\)", t.strip())
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def bash_rules(allowed: list[str]) -> str:
+    """Quy tắc gọi Bash để không bị chặn quyền (phiên chạy nền không ai duyệt hộ).
+
+    Giống nhau cho mọi agent của office → đặt ngay sau OFFICE.md, trước phần theo agent/ticket,
+    để nằm trong tiền tố prompt cache dùng chung."""
+    heads = bash_heads(allowed)
+    listed = ", ".join(f"`{h}`" for h in heads) if heads else "(không có)"
+    return f"""\
+# Gọi tool không bị chặn quyền
+
+Phiên này chạy nền, không ai duyệt lệnh hộ: lệnh ngoài danh sách bị chặn ngay, mất một lượt.
+- Bash chỉ chạy được các lệnh: {listed}.
+  Lệnh khác (python3, sed -i, ps, timeout, bash script, claude…) đều bị chặn.
+- Mỗi lệnh Bash viết đơn giản: không dùng biến `$X`, `$(…)`, backtick, gán biến môi trường
+  trước lệnh (`X=1 cmd`), heredoc (`<<EOF`); nối bằng `&&`/`|` chỉ khi MỌI phần đều trong
+  danh sách trên. Cần kết quả lệnh này cho lệnh kia thì chạy hai lượt: KHÔNG
+  `readlink -f $(which claude)`, MÀ `which claude` rồi `readlink -f /đường/dẫn/vừa/thấy`.
+- Chỉ đọc/ghi trong thư mục làm việc. File tạm (script, output) để trong `{TMP_DIR}/` (git bỏ qua),
+  không dùng /tmp. Cần script: tạo bằng Write rồi chạy bằng lệnh build/test được phép.
+- Đọc, tìm, sửa file: dùng Read/Grep/Glob/Edit/Write thay cho cat/grep/find/sed.
+- Bị chặn rồi thì không thử lại lệnh đó hay biến thể; làm cách khác hoặc ghi vào report_done.
+"""
 
 
 def mcp_prefix(name: str) -> str:
@@ -265,6 +305,8 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
     office_dir = events_path.parent
     doc = office_dir / PROMPT_NAME
     system_prompt = role_prompt(agent, ticket, session=session is not None)
+    if allowed_tools is not None:  # phiên của bộ điều phối: chỉ các lệnh trong allowed_tools
+        system_prompt = bash_rules(allowed_tools) + "\n" + system_prompt
     if doc.is_file():
         system_prompt = doc.read_text(encoding="utf-8").rstrip() + "\n\n" + system_prompt
     brief = None if session else ticket_brief(events_path, ticket, roster)
@@ -310,6 +352,8 @@ def build_plan(agent_id: str, ticket: str | None, events_path: Path, *,
             lean_args += ["--model", lean.model]
         if lean.effort:
             lean_args += ["--effort", lean.effort]
+        if lean.cache_ttl:
+            env[ENV_CACHE_TTL] = lean.cache_ttl
 
     argv = [claude,
             "--settings", json.dumps(settings, ensure_ascii=False),

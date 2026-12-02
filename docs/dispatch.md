@@ -86,8 +86,27 @@ phần khởi đầu còn khoảng 19k token:
   phiên lồng lại là một phiên mới tốn thêm usage.
 - Model theo bước: `plan`/`build` (role `lead`, `dev`, `be`, `fe`) dùng `opus`, các bước còn
   lại (review, test, phân tích…) dùng `sonnet`.
+- Prompt cache TTL `5m` (`CLAUDE_CODE_PROMPT_CACHE_TTL`). Trên gói subscription, Claude Code mặc
+  định dùng `1h`, mà ghi cache 1h đắt hơn. Agent chạy nền gọi API liên tục nên 5m là đủ. Chỉ khi
+  agent chờ giám đốc quá 5 phút (`ask_director` blocking) thì lượt sau mới phải ghi lại cache.
 - Prompt của agent có thêm quy tắc tiết kiệm token: đọc đúng đoạn cần, lọc output, không thử
-  lại lệnh bị từ chối quyền, chờ giám đốc bằng `check_answer(wait_seconds=600)`.
+  lại lệnh bị từ chối quyền, chờ giám đốc bằng `check_answer(wait_seconds=240)`.
+
+### Tránh bị chặn quyền
+
+Phiên chạy nền không có ai duyệt lệnh hộ: lệnh ngoài `allowed_tools` bị chặn ngay và mất một
+lượt. Bộ điều phối giảm số lần bị chặn bằng các cách sau:
+
+- Thêm vào system prompt (ngay sau `OFFICE.md`, trước phần riêng của từng agent, để nằm trong
+  phần prompt cache dùng chung) danh sách lệnh Bash được phép và quy tắc viết lệnh: không dùng
+  `$X`, `$(…)`, heredoc hay gán biến môi trường đứng trước lệnh; không ghi ra `/tmp`; dùng
+  Read/Grep/Glob/Edit thay cho cat/grep/find/sed.
+- File tạm của agent để trong `.agent-tmp/` của worktree. Thư mục này được thêm vào
+  `info/exclude` của git nên không lẫn vào commit.
+- Luôn cho phép thêm các lệnh chỉ đọc: `which readlink realpath stat file basename dirname cut
+  tr sort uniq date true test`.
+- `agents-office metrics` có dòng "bị chặn nhiều nhất". Lệnh nào hay bị chặn mà an toàn thì thêm
+  vào `extra_tools`.
 
 Chỉnh trong `[dispatch]` của `.office/office.toml`:
 
@@ -99,6 +118,7 @@ effort = ""                      # low | medium | high … (trống: mặc đị
 skills = true                    # false: --disable-slash-commands (bỏ danh sách skill)
 setting_sources = "project,local"
 disallowed_tools = ["Bash(claude:*)", "Bash(claude)"]
+cache_ttl = "5m"                 # "1h": cache sống lâu hơn nhưng ghi đắt hơn; "": để Claude Code tự chọn
 
 [dispatch.models]                # khóa là stage hoặc role; stage được ưu tiên
 plan = "opus"
