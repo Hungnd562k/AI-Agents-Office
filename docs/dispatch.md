@@ -87,13 +87,21 @@ phần khởi đầu còn khoảng 19k token:
 - `--setting-sources project,local`: bỏ settings người dùng (plugin, hook, statusLine toàn cục).
 - `--disallowedTools Bash(claude:*)`: không cho agent chạy `claude` lồng bên trong, vì mỗi
   phiên lồng lại là một phiên mới tốn thêm usage.
-- Model theo bước: `plan`/`build` (role `lead`, `dev`, `be`, `fe`) dùng `opus`, các bước còn
-  lại (review, test, phân tích…) dùng `sonnet`.
+- Model theo bước: chỉ bước `build` (role `dev`, `be`, `fe`) dùng `opus`. Kế hoạch (`plan`),
+  `merge`, review, test, phân tích… dùng `sonnet`. Stage `plan`/`merge` đặt `sonnet` tường minh
+  vì role `lead` mặc định là `opus`.
+- Effort mặc định `medium` (`--effort medium`). Để trống (`effort = ""`) thì Claude Code tự chọn,
+  khi đó opus suy nghĩ nhiều hơn và tốn output hơn.
 - Prompt cache TTL `5m` (`CLAUDE_CODE_PROMPT_CACHE_TTL`). Trên gói subscription, Claude Code mặc
   định dùng `1h`, mà ghi cache 1h đắt hơn. Agent chạy nền gọi API liên tục nên 5m là đủ. Chỉ khi
   agent chờ giám đốc quá 5 phút (`ask_director` blocking) thì lượt sau mới phải ghi lại cache.
 - Prompt của agent có thêm quy tắc tiết kiệm token: đọc đúng đoạn cần, lọc output, không thử
   lại lệnh bị từ chối quyền, chờ giám đốc bằng `check_answer(wait_seconds=240)`.
+- Prompt giao việc của từng bước (`stage_prompt`) có quy tắc chung `FRUGAL_RULES`: gom tool call
+  độc lập vào một lượt, Read có offset/limit, không đọc lại thứ đã có, cả bộ test chạy một lần
+  trước commit, sau `report_done` chỉ kết thúc bằng một dòng. `STAGE_RULES` thêm riêng cho
+  `plan` (ghi file:dòng, chữ ký hàm để bước code khỏi dò lại), `build` (chỉ đọc đoạn kế hoạch
+  chỉ ra) và `merge` (chỉ tự sửa nhận xét vài dòng, việc lớn ghi vào summary).
 
 ### Tránh bị chặn quyền
 
@@ -117,14 +125,16 @@ Chỉnh trong `[dispatch]` của `.office/office.toml`:
 [dispatch]
 lean = true                      # false: phiên đầy đủ như trước
 model = "sonnet"                 # model mặc định cho bước không có trong [dispatch.models]
-effort = ""                      # low | medium | high … (trống: mặc định của Claude Code)
-skills = true                    # false: --disable-slash-commands (bỏ danh sách skill)
+effort = "medium"                # low | medium | high … ("": mặc định của Claude Code)
+skills = true                    # false: --disable-slash-commands (bỏ danh sách skill, ~2.5k
+                                 # token mỗi phiên); chỉ tắt khi office không dùng skill nào
 setting_sources = "project,local"
 disallowed_tools = ["Bash(claude:*)", "Bash(claude)"]
 cache_ttl = "5m"                 # "1h": cache sống lâu hơn nhưng ghi đắt hơn; "": để Claude Code tự chọn
 
 [dispatch.models]                # khóa là stage hoặc role; stage được ưu tiên
-plan = "opus"
+plan = "sonnet"
+merge = "sonnet"
 build = "opus"
 reviewer = "opus"                # ví dụ: review cũng dùng opus
 ```
