@@ -44,11 +44,14 @@ BASE_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "TodoWrite", "Skill",
 # Lệnh chỉ đọc, vô hại: luôn cho phép (office.toml cũ không có) để agent khỏi bị chặn vặt.
 READONLY_SHELL = ("which", "readlink", "realpath", "stat", "file", "basename", "dirname",
                   "cut", "tr", "sort", "uniq", "date", "true", "test")
-# Model theo stage hoặc role (stage ưu tiên). Việc suy luận nặng (kế hoạch, code) dùng opus;
-# review/test/phân tích… dùng `model` mặc định (sonnet) cho đỡ tốn usage.
+# Model theo stage hoặc role (stage ưu tiên). Chỉ bước code dùng opus; kế hoạch, merge,
+# review/test… dùng `model` mặc định (sonnet) cho đỡ tốn usage. Stage plan/merge đặt sonnet
+# tường minh để role lead (opus cho việc khác) không kéo hai bước này lên opus.
 DEFAULT_MODEL = "sonnet"
-DEFAULT_MODELS = {"plan": "opus", "build": "opus", "lead": "opus", "dev": "opus",
-                  "be": "opus", "fe": "opus"}
+DEFAULT_MODELS = {"plan": "sonnet", "merge": "sonnet", "build": "opus", "lead": "opus",
+                  "dev": "opus", "be": "opus", "fe": "opus"}
+# effort mặc định của phiên chạy nền; "" = để Claude Code tự chọn (opus mặc định suy nghĩ nhiều)
+DEFAULT_EFFORT = "medium"
 
 
 @dataclass
@@ -65,7 +68,7 @@ class DispatchConfig:
     lean: bool = True
     model: str = DEFAULT_MODEL
     models: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_MODELS))
-    effort: str = ""
+    effort: str = DEFAULT_EFFORT
     skills: bool = True
     setting_sources: str = "project,local"
     disallowed_tools: list[str] = field(
@@ -86,11 +89,11 @@ def load_config(office_path: Path) -> DispatchConfig:
     """Đọc [dispatch] trong .office/office.toml; chưa thiết lập thì dùng mặc định an toàn.
 
     Phiên gọn (mặc định bật cho mọi office), chỉnh trong [dispatch]:
-      lean = true | false          model = "sonnet"        effort = "medium"
+      lean = true | false          model = "sonnet"        effort = "medium" ("" = mặc định CC)
       skills = true                setting_sources = "project,local"
       disallowed_tools = ["Bash(claude:*)"]
       cache_ttl = "5m"             # "1h": cache sống lâu hơn (ghi đắt hơn); "": mặc định Claude Code
-      [dispatch.models]  plan = "opus"  build = "opus"  reviewer = "sonnet" …  (stage hoặc role)
+      [dispatch.models]  plan = "sonnet"  build = "opus"  reviewer = "sonnet" …  (stage hoặc role)
     """
     try:
         d = tomllib.loads((office_path / ".office" / "office.toml").read_text(encoding="utf-8"))
@@ -112,7 +115,7 @@ def load_config(office_path: Path) -> DispatchConfig:
                           model=str(dp.get("model") or DEFAULT_MODEL),
                           models={**DEFAULT_MODELS, **{str(k): str(v) for k, v in
                                                        (dp.get("models") or {}).items()}},
-                          effort=str(dp.get("effort", "")),
+                          effort=str(dp.get("effort", DEFAULT_EFFORT)),
                           skills=bool(dp.get("skills", True)),
                           setting_sources=str(dp.get("setting_sources", "project,local")),
                           disallowed_tools=list(dp.get("disallowed_tools",
@@ -327,16 +330,36 @@ def run_agent(argv: list[str]) -> int:
 
 
 # ------------------------------------------------------------ điều phối
+# Quy tắc tiết kiệm usage chung cho mọi bước: mỗi lượt gửi lại toàn bộ context, nên ít lượt
+# và context nhỏ là đỡ tốn nhất.
+FRUGAL_RULES = (
+    "Tiết kiệm usage: gom mọi tool call độc lập (đọc nhiều file, nhiều Edit) vào cùng một lượt; "
+    "tìm vị trí bằng Grep/`grep -n` rồi Read có offset/limit, không đọc cả file dài khi chỉ cần "
+    "một đoạn; không đọc lại thứ đã có trong context hoặc trong bàn giao; chạy test hẹp khi "
+    "đang sửa, cả bộ test một lần trước khi commit.")
+# Chỉ dẫn riêng theo stage (khóa là Stage.key); stage khác chỉ dùng FRUGAL_RULES.
+STAGE_RULES = {
+    "plan": ("Kế hoạch là bàn giao cho bước code: ghi rõ file:dòng, tên/chữ ký hàm cần sửa hoặc "
+             "thêm, test cần viết, để bước code không phải dò lại. Giữ ngắn gọn, đủ dùng."),
+    "build": ("Đọc kế hoạch trước; chỉ đọc những đoạn kế hoạch chỉ ra (offset/limit), không "
+              "đọc lại toàn bộ file mà kế hoạch đã tóm tắt."),
+    "merge": ("Chỉ tích hợp: kiểm tra nhánh, chạy test, merge. Nhận xét review/QC chỉ tự sửa "
+              "nếu vài dòng và hiển nhiên; việc lớn hơn thì ghi vào summary, không tự code."),
+}
+
+
 def stage_prompt(t: Ticket, stage: Stage, task: str, qc: bool) -> str:
     report = ("report_qc(PASS|FAIL, evidence) rồi report_done(summary)" if qc
               else "report_done(summary)")
+    rules = " ".join(r for r in (STAGE_RULES.get(stage.key), FRUGAL_RULES) if r)
     return (f"Bạn được giao bước «{stage.label}» của ticket {t.key}: {task}.\n"
             f"Yêu cầu, quyết định đã chốt và bàn giao của các bước trước nằm ở phần "
             f"\"# Ticket {t.key}\" cuối system prompt. Chỉ làm phần việc của vai trò bạn ở "
             f"bước này, làm trong thư mục hiện tại.\n"
+            f"{rules}\n"
             f"Xong thì gọi {report}: summary là bàn giao cho bước sau (commit SHA, file đã sửa, "
             f"kết quả build/test, việc còn dở). Lệnh nào bị từ chối quyền thì ghi rõ lệnh đó "
-            f"trong summary.")
+            f"trong summary. Sau đó kết thúc bằng đúng một dòng, không tóm tắt lại summary.")
 
 
 Spawner = Callable[[launch.LaunchPlan, str, int], Run]

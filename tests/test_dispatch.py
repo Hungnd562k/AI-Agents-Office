@@ -457,9 +457,11 @@ def test_build_plan_lean_session(office_root, monkeypatch, tmp_path):
 def test_dispatch_lean_defaults_and_overrides(tmp_path):
     cfg = DispatchConfig()
     assert cfg.lean_for("build", "dev").model == "opus"
-    assert cfg.lean_for("plan", "lead").model == "opus"
+    assert cfg.lean_for("plan", "lead").model == "sonnet"    # stage đè role lead (opus)
+    assert cfg.lean_for("merge", "lead").model == "sonnet"
     assert cfg.lean_for("review", "reviewer").model == "sonnet"
     assert cfg.lean_for("test", "tester").model == "sonnet"
+    assert cfg.lean_for("build", "dev").effort == "medium"
     (tmp_path / ".office").mkdir()
     (tmp_path / ".office" / "office.toml").write_text(
         '[dispatch]\nmodel = "haiku"\neffort = "low"\nskills = false\n'
@@ -469,6 +471,8 @@ def test_dispatch_lean_defaults_and_overrides(tmp_path):
     assert cfg.lean_for("build", "dev").model == "sonnet"   # stage đè role
     assert cfg.lean_for("test", "tester").model == "haiku"
     assert cfg.lean_for("x", "y").effort == "low" and not cfg.lean_for("x", "y").skills
+    (tmp_path / ".office" / "office.toml").write_text('[dispatch]\neffort = ""\n')
+    assert dispatch.load_config(tmp_path).lean_for("build", "dev").effort == ""
     (tmp_path / ".office" / "office.toml").write_text("[dispatch]\nlean = false\n")
     assert dispatch.load_config(tmp_path).lean_for("build", "dev") is None
 
@@ -525,3 +529,14 @@ def test_worktree_excludes_agent_tmp(tmp_path):
     worktree.exclude_tmp(cwd)  # gọi lại không ghi trùng
     exclude = (repo / ".git" / "info" / "exclude").read_text().splitlines()
     assert exclude.count(".agent-tmp/") == 1
+
+
+def test_stage_prompt_frugal_rules():
+    from agents_office.models import Stage, Ticket
+    t = Ticket(key="T-1", title="x", scope=("be",))
+    build = dispatch.stage_prompt(t, Stage("build", "Code", ("dev",)), "code", qc=False)
+    assert dispatch.FRUGAL_RULES in build and dispatch.STAGE_RULES["build"] in build
+    assert "report_done(summary)" in build and "đúng một dòng" in build
+    other = dispatch.stage_prompt(t, Stage("qc", "QC", ("test",)), "test", qc=True)
+    assert dispatch.FRUGAL_RULES in other and "report_qc" in other
+    assert not any(r in other for r in dispatch.STAGE_RULES.values())
